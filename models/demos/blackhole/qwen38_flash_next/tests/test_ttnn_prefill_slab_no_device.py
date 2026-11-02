@@ -98,9 +98,10 @@ def test_slab_one_call_switch(monkeypatch) -> None:
     assert "return MOE_ROWS_FORMS[moe_rows_form_for(self.rows)]" in prop
     assert moe_module.moe_rows_form_for(SLAB) == moe_module.MOE_SLAB_ROWS_FORM
     assert moe_module.SLAB_REDUCE_BLOCK_ROWS == 512 and SLAB % moe_module.SLAB_REDUCE_BLOCK_ROWS == 0
-    # a slab whose rows the 512-row blocks do not divide is refused at construction, not at its first slice
+    # without the fused combine (QWEN38_FUSED_OFF=moe_combine), a slab whose rows the 512-row blocks do not divide is
+    # refused at construction, not at its first slice (with the fused combine on, the default, the check is off)
     init = inspect.getsource(moe_module.Qwen38TTNNMoE.__init__)
-    assert "if self.slab_one_call and self.rows % SLAB_REDUCE_BLOCK_ROWS:" in init
+    assert "if self.slab_one_call and not self.slab_combine_fused and self.rows % SLAB_REDUCE_BLOCK_ROWS:" in init
     assert [rows for rows in range(256, 4097, 128) if rows % moe_module.SLAB_REDUCE_BLOCK_ROWS] == [
         256,
         384,

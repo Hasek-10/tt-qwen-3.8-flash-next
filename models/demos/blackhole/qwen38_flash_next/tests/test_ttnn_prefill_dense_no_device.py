@@ -707,12 +707,15 @@ def test_design_note_reference_manifest_and_docs() -> None:
     # naming the development directories in public code); its presence and the gate tool's slab option are checked
     # by the development-side companion test.
     assert "the prefill dense design note" in pd.__doc__
-    manifest = json.loads((MODEL_DIR / "tools" / "release" / "manifest.json").read_text())
-    assert (
-        "ttnn/prefill_dense.py" in manifest["public"]
-        and "tests/test_ttnn_prefill_dense_no_device.py" in manifest["public"]
-    )
     docs = (MODEL_DIR / "docs" / "PREFILL.md").read_text()
     assert all(switch in docs for switch in pd.SWITCHES)
     assert "| `QWEN38_PREFILL_DENSE_GRID` | `today`, `wide` | `wide` |" in docs  # the documented default
     assert "| `QWEN38_PREFILL_DENSE_DTYPE` | `bf16`, `bf8` | `bf16` |" in docs
+    manifest_path = MODEL_DIR / "tools" / "release" / "manifest.json"
+    if not manifest_path.exists():
+        pytest.skip("tools/release/manifest.json is not in this tree (the public tree ships without tools/release/)")
+    manifest = json.loads(manifest_path.read_text())
+    assert (
+        "ttnn/prefill_dense.py" in manifest["public"]
+        and "tests/test_ttnn_prefill_dense_no_device.py" in manifest["public"]
+    )

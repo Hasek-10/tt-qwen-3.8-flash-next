@@ -10,6 +10,7 @@ import os
 from pathlib import Path
 from types import SimpleNamespace
 
+import pytest
 import torch
 
 from models.demos.blackhole.qwen38_flash_next.checkpoint import Qwen38Checkpoint
@@ -20,6 +21,10 @@ from models.demos.blackhole.qwen38_flash_next.ttnn import final_mixer as ttnn_fi
 from models.demos.blackhole.qwen38_flash_next.ttnn import gr as ttnn_gr
 
 CHECKPOINT = Path(os.environ.get("QWEN38_CHECKPOINT", "/nonexistent/Qwen3.8-Flash-Next"))
+# The two real-checkpoint proofs read the weights; without QWEN38_CHECKPOINT they skip and the rest still run.
+needs_checkpoint = pytest.mark.skipif(
+    not (CHECKPOINT / "config.json").exists(), reason="reads the real checkpoint: set QWEN38_CHECKPOINT"
+)
 
 
 class _ShapeTensor:
@@ -96,6 +101,7 @@ def test_mtp_gr_and_final_mixer_resolve_exact_released_prefixes() -> None:
     assert final.placement is placement
 
 
+@needs_checkpoint
 def test_real_checkpoint_exposes_every_bound_mtp_hyper_connection_tensor() -> None:
     checkpoint = Qwen38Checkpoint(CHECKPOINT)
     expected = {
@@ -121,6 +127,7 @@ def test_real_checkpoint_exposes_every_bound_mtp_hyper_connection_tensor() -> No
         assert metadata.shape == shape
 
 
+@needs_checkpoint
 def test_real_checkpoint_mtp_weight_constructors_load_the_exact_dense_tensors() -> None:
     checkpoint = Qwen38Checkpoint(CHECKPOINT)
     placement = Qwen38Placement(checkpoint.config, mesh_shape=(1, 4), physical_ids=(1, 0, 2, 3))
