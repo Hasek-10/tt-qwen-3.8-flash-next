@@ -404,6 +404,21 @@ def _canonicalize_flat_replicated_topology(tensor, mesh_contract: Qwen38MeshCont
     mesh_contract.validate_tensor(tensor, placement=TensorPlacement.REPLICATED)
 
 
+def _stamp_replicated_topology(tensor, mesh_contract: Qwen38MeshContract) -> None:
+    """The canonical two-axis replicated topology on a tensor allocated on the device (``allocate_tensor_on_device``
+    reports the opened ``(1, 4)`` mesh already; restated with the coordinates it carries so the contract checks the
+    same metadata ``_canonicalize_flat_replicated_topology`` writes for ``ttnn.zeros``)."""
+
+    tensor.update_tensor_topology(
+        ttnn.TensorTopology(
+            ttnn.MeshShape(*mesh_contract.mesh_shape),
+            [ttnn.PlacementReplicate(), ttnn.PlacementReplicate()],
+            tuple(tensor.tensor_topology().mesh_coords()),
+        )
+    )
+    mesh_contract.validate_tensor(tensor, placement=TensorPlacement.REPLICATED)
+
+
 def _expanded_pair_kv(weight: torch.Tensor) -> torch.Tensor:
     """Return checkpoint rows as ``[kv0, kv0, kv1, kv1]``.
 
@@ -3636,6 +3651,24 @@ class Qwen38TTNNQSA:
         if not self._trace_rollover_staging:
             raise RuntimeError("QSA trace capture reached an unprepared KV-staging rollover")
         return self._trace_rollover_staging.pop(0)
+
+    def _allocate_device_zeros(self, shape: tuple[int, ...], *, layout, shard_dim: int | None = None) -> Any:
+        """A BF16 DRAM tensor of local ``shape`` zeroed on the device: allocated on every device and filled in place
+        by one SFPU ``ttnn.fill`` program, where ``ttnn.zeros`` fills a host vector and uploads it to every device
+        (creation.cpp ``full_impl``).  The bytes are the same zeros.  ``shard_dim`` tags the pair-grouped KV
+        topology as ``_allocate_pair_grouped`` does; ``None`` leaves it replicated."""
+
+        value = ttnn.allocate_tensor_on_device(
+            ttnn.Shape(list(shape)), ttnn.bfloat16, layout, self.mesh_device, ttnn.DRAM_MEMORY_CONFIG
+        )
+        zeroed = ttnn.fill(value, 0.0, output_tensor=value)
+        if _tensor_key(zeroed) != _tensor_key(value):
+            raise RuntimeError(f"QSA device zero fill of {shape} was not in place")
+        _stamp_replicated_topology(value, self.mesh_contract)
+        if shard_dim is not None:
+            _retag_tensor(value, reference=value, shard_dim=shard_dim)
+            self.mesh_contract.validate_tensor(value, placement=TensorPlacement.KV_PAIR_GROUPED, shard_dim=shard_dim)
+        return value
 
     def _allocate_replicated_tile_zeros(self, shape: tuple[int, ...]) -> Any:
         value = ttnn.zeros(
@@ -6969,11 +7002,15 @@ class Qwen38TTNNQSA:
     # out of its own compressed cache, the KV slabs written per lane into the flat cache.  The 1-row generic body
     # and the chunk body above are untouched.
 
-    def allocate_lane_state(self, lanes: int, *, kv_scratch_rows: int = 0) -> Qwen38TTNNQSALaneState:
+    def allocate_lane_state(
+        self, lanes: int, *, kv_scratch_rows: int = 0, device_zeros: bool = False
+    ) -> Qwen38TTNNQSALaneState:
         """Allocate the fixed-address caches, staging tiles and raw-key rings of ``lanes`` decode lanes.
 
         ``kv_scratch_rows`` (a multiple of 32) appends that many rows past the last lane's KV region: the MTP lanes
-        verify's redirect target for an inactive lane's block writes (the plain lane body never addresses them)."""
+        verify's redirect target for an inactive lane's block writes (the plain lane body never addresses them).
+        ``device_zeros`` zeroes them on the device (``_allocate_device_zeros``, the lanes prepare: misses allowed)
+        instead of uploading host zeros; the layouts, topologies and bytes are the same."""
 
         lanes = require_lane_count(lanes, label="QSA lane count")
         if isinstance(kv_scratch_rows, bool) or type(kv_scratch_rows) is not int or kv_scratch_rows < 0:
@@ -6982,24 +7019,32 @@ class Qwen38TTNNQSA:
             raise ValueError(
                 f"QSA lane KV scratch rows must be whole blocks of {CACHE_WRITE_ROWS}, got {kv_scratch_rows}"
             )
+        if device_zeros:
+            tile_zeros = lambda shape: self._allocate_device_zeros(shape, layout=ttnn.TILE_LAYOUT)  # noqa: E731
+            pair_grouped = lambda shape, layout: self._allocate_device_zeros(  # noqa: E731
+                shape, layout=layout, shard_dim=1
+            )
+        else:
+            tile_zeros = self._allocate_replicated_tile_zeros
+            pair_grouped = lambda shape, layout: self._allocate_pair_grouped(shape, layout=layout)  # noqa: E731
         rows = self.allocated_compressed_blocks + ttnn.TILE_SIZE
         epoch = self._next_epoch
         self._next_epoch += 1
         self._live_generic_epochs.add(epoch)
-        compressed = self._allocate_replicated_tile_zeros((lanes, 1, rows, INDEX_HEAD_DIM))
+        compressed = tile_zeros((lanes, 1, rows, INDEX_HEAD_DIM))
         flat = ttnn.experimental.view(compressed, (1, 1, lanes * rows, INDEX_HEAD_DIM))
         _retag_tensor(flat, reference=compressed, shard_dim=None)
         return Qwen38TTNNQSALaneState(
             layer_index=self.layer_index,
             epoch=epoch,
             lanes=lanes,
-            packed_kv_cache=self._allocate_pair_grouped(
-                (1, 1, lanes * self.allocated_context + kv_scratch_rows, 2 * HEAD_DIM), layout=ttnn.ROW_MAJOR_LAYOUT
+            packed_kv_cache=pair_grouped(
+                (1, 1, lanes * self.allocated_context + kv_scratch_rows, 2 * HEAD_DIM), ttnn.ROW_MAJOR_LAYOUT
             ),
             compressed_index_cache=compressed,
             compressed_index_cache_flat=flat,
-            kv_staging=self._allocate_pair_grouped((1, lanes, CACHE_WRITE_ROWS, 2 * HEAD_DIM), layout=ttnn.TILE_LAYOUT),
-            raw_key_ring=self._allocate_replicated_tile_zeros((1, lanes, CACHE_WRITE_ROWS, INDEX_HEAD_DIM)),
+            kv_staging=pair_grouped((1, lanes, CACHE_WRITE_ROWS, 2 * HEAD_DIM), ttnn.TILE_LAYOUT),
+            raw_key_ring=tile_zeros((1, lanes, CACHE_WRITE_ROWS, INDEX_HEAD_DIM)),
             kv_scratch_rows=kv_scratch_rows,
         )
 
@@ -7527,8 +7572,12 @@ class Qwen38TTNNQSA:
 
     # ------------------------------------------------------------------ lane verify (B lanes x R rows, one tile)
 
-    def allocate_lane_verify_state(self, lanes: int) -> Qwen38TTNNQSALaneVerifyState:
+    def allocate_lane_verify_state(self, lanes: int, *, device_zeros: bool = False) -> Qwen38TTNNQSALaneVerifyState:
         lanes = require_lane_count(lanes, label="QSA lane verify lanes")
+        if device_zeros:
+            tile_zeros = lambda shape: self._allocate_device_zeros(shape, layout=ttnn.TILE_LAYOUT)  # noqa: E731
+        else:
+            tile_zeros = self._allocate_replicated_tile_zeros
         epoch = self._next_epoch
         self._next_epoch += 1
         self._live_generic_epochs.add(epoch)
@@ -7536,8 +7585,8 @@ class Qwen38TTNNQSA:
             layer_index=self.layer_index,
             epoch=epoch,
             lanes=lanes,
-            raw_history=self._allocate_replicated_tile_zeros((1, lanes, CACHE_WRITE_ROWS, INDEX_HEAD_DIM)),
-            raw_rows=self._allocate_replicated_tile_zeros((1, 1, lanes * CACHE_WRITE_ROWS, INDEX_HEAD_DIM)),
+            raw_history=tile_zeros((1, lanes, CACHE_WRITE_ROWS, INDEX_HEAD_DIM)),
+            raw_rows=tile_zeros((1, 1, lanes * CACHE_WRITE_ROWS, INDEX_HEAD_DIM)),
         )
 
     def release_lane_verify_state(self, state: Qwen38TTNNQSALaneVerifyState) -> None:

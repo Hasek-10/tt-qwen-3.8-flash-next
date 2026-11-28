@@ -789,6 +789,55 @@ def test_lane_body_rows_and_regions_are_bitwise_the_one_row_steps(fake, lanes: i
     lane_constants.deallocate()
 
 
+def _topology_key(tensor) -> tuple:
+    topology = tensor.tensor_topology()
+    return (
+        tuple(topology.distribution_shape()),
+        tuple((type(p).__name__, getattr(p, "dim", None)) for p in topology.placements()),
+        tuple(tuple(coordinate) for coordinate in topology.mesh_coords()),
+    )
+
+
+@pytest.mark.parametrize("lanes", (1, 2))
+def test_device_zero_lane_state_matches_the_uploaded_zeros(fake, monkeypatch, lanes) -> None:
+    """``device_zeros`` (the lanes prepare's allocation): the lane caches, staging tiles and raw-key rings and the
+    lane verify rows are allocated on the device over garbage (NaN) bytes and filled there in place, to the same zero
+    bits, shapes, dtypes, layouts and topologies as the uploaded ``ttnn.zeros``; the states pass the lane contracts and
+    nothing goes through ``ttnn.zeros``."""
+
+    layer = _Layer()
+    qsa = layer.qsa
+    scratch = 2 * CACHE_WRITE_ROWS
+    uploaded = qsa.allocate_lane_state(lanes, kv_scratch_rows=scratch)
+    uploaded_rows = qsa.allocate_lane_verify_state(lanes)
+    allocations = []
+
+    def allocate_on_device(shape, dtype, layout, mesh_device, memory_config):
+        # what ``create_device_tensor`` hands back: stale bytes, the native (1, 4) replicated topology
+        allocations.append((tuple(shape), layout, memory_config))
+        return FakeTensor([torch.full(tuple(shape), float("nan"), dtype=dtype.torch) for _ in range(TP)], dtype, layout)
+
+    monkeypatch.setattr(fake, "allocate_tensor_on_device", allocate_on_device, raising=False)
+    monkeypatch.setattr(fake, "Shape", tuple, raising=False)
+    monkeypatch.setattr(fake, "zeros", lambda *args, **kwargs: pytest.fail("device_zeros uploaded host zeros"))
+    filled = qsa.allocate_lane_state(lanes, kv_scratch_rows=scratch, device_zeros=True)
+    filled_rows = qsa.allocate_lane_verify_state(lanes, device_zeros=True)
+    assert len(allocations) == 6 and all(config == "DRAM_MEMORY_CONFIG" for *_, config in allocations)
+    qsa._validate_lane_state(filled)
+    qsa._validate_lane_verify_state(filled_rows)
+    names = ("packed_kv_cache", "compressed_index_cache", "compressed_index_cache_flat", "kv_staging", "raw_key_ring")
+    pairs = [(getattr(uploaded, name), getattr(filled, name)) for name in names]
+    pairs += [(getattr(uploaded_rows, name), getattr(filled_rows, name)) for name in ("raw_history", "raw_rows")]
+    for want, got in pairs:
+        assert got.shape == want.shape and got.dtype is want.dtype and got.layout == want.layout
+        assert _topology_key(got) == _topology_key(want)
+        assert all(_bits_equal(a, b) for a, b in zip(got.torch_shards(), want.torch_shards()))
+    assert _topology_key(filled.packed_kv_cache)[1] == (("PlacementReplicate", None), ("PlacementShard", 1))
+    for state, rows in ((uploaded, uploaded_rows), (filled, filled_rows)):
+        qsa.release_lane_verify_state(rows)
+        qsa.release_lane_state(state)
+
+
 def test_lane_state_contract_allocates_the_layout_and_refuses_foreign_states(fake) -> None:
     layer = _Layer()
     qsa = layer.qsa

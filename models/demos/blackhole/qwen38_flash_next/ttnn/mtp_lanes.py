@@ -60,6 +60,7 @@ from models.demos.blackhole.qwen38_flash_next.ttnn.lanes import (
     RECURRENT_ROWS,
     Qwen38LaneHostSlot,
     Qwen38TTNNLanePager,
+    legacy_lane_prepare,
     slice_owned,
 )
 from models.demos.blackhole.qwen38_flash_next.ttnn.layer import (
@@ -531,7 +532,14 @@ class Qwen38TTNNMTPLaneVerifyState:
 
 
 def _allocate_layer_lane_state(
-    layer: Qwen38TTNNDecoderLayer, lanes: int, rows: int, gdn_rows_constants, gdn_lane_constants, *, moe_rows: int
+    layer: Qwen38TTNNDecoderLayer,
+    lanes: int,
+    rows: int,
+    gdn_rows_constants,
+    gdn_lane_constants,
+    *,
+    moe_rows: int,
+    device_zeros: bool = False,
 ) -> Qwen38TTNNMTPLaneLayerState:
     actions: list[tuple[str, Callable[[], Any]]] = []
     try:
@@ -542,10 +550,10 @@ def _allocate_layer_lane_state(
             actions.append(("GDN lane rows state", attention_rows.deallocate))
         else:
             attention_state = layer.attention.allocate_lane_state(
-                lanes, kv_scratch_rows=kv_scratch_rows(layer.attention.allocated_context)
+                lanes, kv_scratch_rows=kv_scratch_rows(layer.attention.allocated_context), device_zeros=device_zeros
             )
             actions.append(("QSA lane state", lambda: layer.attention.release_lane_state(attention_state)))
-            attention_rows = layer.attention.allocate_lane_verify_state(lanes)
+            attention_rows = layer.attention.allocate_lane_verify_state(lanes, device_zeros=device_zeros)
             actions.append(("QSA lane verify state", lambda: layer.attention.release_lane_verify_state(attention_rows)))
         ple = None
         if layer.ple is not None:
@@ -641,13 +649,17 @@ def allocate_lane_verify_state(
     mtp_components,
     moe_rows: int | None = None,
     positions: Sequence[int] | None = None,
+    device_zeros: bool | None = None,
 ) -> Qwen38TTNNMTPLaneVerifyState:
     """Allocate every constant and buffer of a B-lane verify at k drafts beside the resident weights (before any
     capture).  ``moe_rows`` (default the exact ``B*R`` instance; 32 = the proven 32-row form) sets every layer's
     verify MoE row count.  The MTP components (the builder's) give the alignment layer its lane state.  Lanes start
-    at ``positions`` (default 0), active, with ``accepted_u = R - 1``."""
+    at ``positions`` (default 0), active, with ``accepted_u = R - 1``.  ``device_zeros`` (default: on unless
+    ``QWEN38_LANES_LEGACY_PREPARE`` is set) zeroes the QSA lane caches on the device instead of uploading host
+    zeros (the same bytes, layouts and topologies)."""
 
     model._require_healthy()
+    device_zeros = (not legacy_lane_prepare()) if device_zeros is None else bool(device_zeros)
     lanes, rows = _validate_lane_geometry(lanes, drafts)
     total = lanes * rows
     moe_rows = resolve_moe_rows(total, total if moe_rows is None else moe_rows)
@@ -693,7 +705,13 @@ def allocate_lane_verify_state(
         layers: list[Qwen38TTNNMTPLaneLayerState] = []
         for layer in (*model.layers, mtp_layer):
             layer_state = _allocate_layer_lane_state(
-                layer, lanes, rows, gdn_rows_constants, gdn_lane_constants, moe_rows=moe_rows
+                layer,
+                lanes,
+                rows,
+                gdn_rows_constants,
+                gdn_lane_constants,
+                moe_rows=moe_rows,
+                device_zeros=device_zeros,
             )
             layers.append(layer_state)
             keep(

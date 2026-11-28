@@ -31,6 +31,7 @@ command queue 0) and are joined before the next step's host writes.  The 1-row p
 
 from __future__ import annotations
 
+import os
 import threading
 import time
 from collections.abc import Callable, Sequence
@@ -71,6 +72,28 @@ KV_STAGINGS = 2
 FILL_FAMILIES = ("compressed", "recurrent", "staging", "ring", "ple")
 # Lane axis of every family's device tensors.
 LANE_AXIS = {"kv": 2, "compressed": 0, "recurrent": 0, "staging": 1, "ring": 1, "ple": 1, "conv": 2}
+# The lanes prepare's allocation (the traced chain's warm hook): the lane states' zeros are made on the device
+# (QSA ``_allocate_device_zeros``) and the conversation checkpoints' host slots are allocated in their per-device
+# layout (:func:`host_tensor_like`).  ``QWEN38_LANES_LEGACY_PREPARE=1`` restores the host-filled uploads and the
+# torch-built host slots: the A/B of the warm hook's allocate.
+LEGACY_PREPARE_ENV = "QWEN38_LANES_LEGACY_PREPARE"
+
+
+def legacy_lane_prepare() -> bool:
+    """True when ``QWEN38_LANES_LEGACY_PREPARE`` asks for the old allocation paths."""
+
+    return os.environ.get(LEGACY_PREPARE_ENV, "").strip().lower() in ("1", "true", "yes", "on")
+
+
+def host_tensor_like(template, mesh_device):
+    """A zeroed host tensor with ``template``'s per-device spec and mesh topology, its shard buffers allocated
+    directly (``ttnn.allocate_tensor_on_host``: one value-initialised buffer per device, no torch tensor, no tilize
+    and no mesh split).  A checkpoint's host slot is written whole by ``copy_device_to_host_tensor`` before any
+    restore reads it, so its layout is what matters; the bytes are zeros as ``Qwen38LaneFamily.allocate`` makes."""
+
+    tensor = ttnn.allocate_tensor_on_host(template.spec, mesh_device)
+    tensor.update_tensor_topology(template.tensor_topology())
+    return tensor
 
 
 def _tensor_key(tensor) -> tuple[str, int]:
@@ -741,9 +764,13 @@ class Qwen38TTNNStateCheckpoints:
             raise ValueError(f"checkpoint chunk rows must divide the context {context}, got {chunk_rows!r}")
         self.pager, self.slots, self.chunk_rows = pager, slots, chunk_rows
         mesh = pager.mesh_device
-        self.packs = tuple(
-            {name: family.allocate(mesh, device=False) for name, family in pager.families.items() if name != "kv"}
-            for _ in range(slots)
+        # Slot 0 is built from torch zeros (``Qwen38LaneFamily.allocate``); the other slots copy its per-device
+        # spec and topology into directly allocated host buffers (``host_tensor_like``) unless the legacy path is on.
+        self.legacy_host_slots = legacy_lane_prepare()
+        first = {name: family.allocate(mesh, device=False) for name, family in pager.families.items() if name != "kv"}
+        self.packs = (first,) + tuple(
+            {name: self._host_slot(pager.families[name], template) for name, template in first.items()}
+            for _ in range(slots - 1)
         )
         kv = pager.families.get("kv")
         self.kv_family = (
@@ -752,6 +779,12 @@ class Qwen38TTNNStateCheckpoints:
             else Qwen38LaneFamily("kv", (1, 1, chunk_rows, KV_WIDTH), kv.shard_dim, kv.placement, kv.dtype, kv.layout)
         )
         self.kv_chunks: dict[tuple[int, int, int], Any] = {}  # (slot, layer, chunk) -> host tensor
+        self._kv_template = None  # the KV chunk layout the direct host chunks copy (never handed out)
+
+    def _host_slot(self, family: Qwen38LaneFamily, template):
+        if self.legacy_host_slots:
+            return family.allocate(self.pager.mesh_device, device=False)
+        return host_tensor_like(template, self.pager.mesh_device)
 
     def chunks(self, rows: int) -> int:
         """The KV chunks of a checkpoint at position ``rows``: the rows below it, rounded up to a whole chunk."""
@@ -764,7 +797,9 @@ class Qwen38TTNNStateCheckpoints:
     def _host_chunk(self, slot: int, layer: int, chunk: int):
         key = (slot, layer, chunk)
         if key not in self.kv_chunks:
-            self.kv_chunks[key] = self.kv_family.allocate(self.pager.mesh_device, device=False)
+            if self._kv_template is None and not self.legacy_host_slots:
+                self._kv_template = self.kv_family.allocate(self.pager.mesh_device, device=False)
+            self.kv_chunks[key] = self._host_slot(self.kv_family, self._kv_template)
         return self.kv_chunks[key]
 
     def reserve(self, slot: int, chunks: int) -> None:

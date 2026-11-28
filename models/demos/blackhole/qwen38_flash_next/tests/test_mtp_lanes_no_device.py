@@ -1448,21 +1448,47 @@ def _install_host_copies(fake, monkeypatch) -> None:
             [torch.zeros(self.local_shape, dtype=self.dtype.torch) for _ in range(TP)], self.dtype, self.layout
         ),
     )
+    # ``host_tensor_like``: the fake's TensorSpec (one shard's shape, dtype, layout) and ``allocate_tensor_on_host``
+    # (zeroed shards, the default topology: the caller stamps the template's).  Every call is logged.
+    monkeypatch.setattr(
+        FakeTensor,
+        "spec",
+        property(lambda self: SimpleNamespace(shape=tuple(self.locals[0].shape), dtype=self.dtype, layout=self.layout)),
+        raising=False,
+    )
+    fake.host_allocations = []
+
+    def allocate_on_host(spec, mesh):
+        fake.host_allocations.append(spec.shape)
+        return FakeTensor([torch.zeros(spec.shape, dtype=spec.dtype.torch) for _ in range(TP)], spec.dtype, spec.layout)
+
+    fake.ttnn.allocate_tensor_on_host = allocate_on_host
 
 
+@pytest.mark.parametrize("legacy", (False, True), ids=("direct-host-slots", "legacy-host-slots"))
 @pytest.mark.parametrize("context,chunk_rows,rows", ((256, 64, 100), (256, 64, 256), (128, 128, 5)))
 def test_state_checkpoints_restore_the_packs_and_the_kv_rows_below_the_position_bitwise(
-    fake, monkeypatch, context, chunk_rows, rows
+    fake, monkeypatch, context, chunk_rows, rows, legacy
 ):
     """A conversation checkpoint: the packs whole and every cache's rows below the position in chunks to the host;
     after other prompts overwrote the state, the restore brings back exactly those (the chunks rounding the position
     up) and leaves the rest; a slot without the chunks refuses; the whole-context chunk is an owned copy, never the
-    cache."""
+    cache.  The host slots past slot 0 and every KV chunk are allocated directly in their per-device layout
+    (``host_tensor_like``) unless ``QWEN38_LANES_LEGACY_PREPARE`` restores the torch-built slots: bitwise alike."""
 
     _install_admission_ops(fake)
     _install_host_copies(fake, monkeypatch)
+    monkeypatch.setenv(lanes_module.LEGACY_PREPARE_ENV, "1" if legacy else "")
     pager = _checkpoint_pager(fake, context, layers=2)
     store = lanes_module.Qwen38TTNNStateCheckpoints(pager, 3, chunk_rows=chunk_rows)
+    assert store.legacy_host_slots is legacy
+    # Slot 0's pack is the template; slots 1 and 2 copy its shape (direct) or are built again (legacy).
+    assert fake.host_allocations == ([] if legacy else [(1, 12, 128, 128)] * 2)
+    for slot in store.packs[1:]:
+        assert slot["recurrent"].shape == store.packs[0]["recurrent"].shape
+        if not legacy:  # the direct slot carries the template's topology; a legacy slot builds its own
+            assert slot["recurrent"].tensor_topology() is store.packs[0]["recurrent"].tensor_topology()
+        assert all(float(x.abs().sum()) == 0.0 for x in slot["recurrent"].locals)
     saved_kv = [[x.clone() for x in cache.torch_shards()] for cache in pager.layout.kv]
     saved_recurrent = [x.clone() for x in pager.recurrent.locals]
     store.save(2, rows)
@@ -1487,6 +1513,9 @@ def test_state_checkpoints_restore_the_packs_and_the_kv_rows_below_the_position_
         store.save(0, context + 1)
     store.reserve(1, 2)
     assert sum(1 for key in store.kv_chunks if key[0] == 1) == 2 * 2
+    kv_allocations = 0 if legacy else 2 * chunks + 2 * 2  # slot 2's saved chunks, then slot 1's reserve
+    assert len(fake.host_allocations) == (0 if legacy else 2) + kv_allocations
+    assert all(store.kv_chunks[key] is not store._kv_template for key in store.kv_chunks)
     store.release(1)
     assert not any(key[0] == 1 for key in store.kv_chunks)
     with pytest.raises(ValueError, match="1-lane layout"):
