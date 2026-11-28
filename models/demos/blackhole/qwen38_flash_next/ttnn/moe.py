@@ -25,7 +25,7 @@ import warnings
 from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 import torch
 from ttnn.experimental.moe_compute_utils import auto_output_width_shard_dim, effective_matmul_ring_size
@@ -424,10 +424,11 @@ class Qwen38TTNNMoEWeights:
         input_mapper = ttnn.ShardTensor2dMesh(mesh_device, mesh_shape=MESH_SHAPE, dims=(None, 2))
         replicate_mapper = replicate_tensor_2d_mesh_mapper(mesh_device)
 
-        def upload(value: torch.Tensor, name: str, mapper, memory_config, dtype=ttnn.bfloat16):
-            # a matmul weight of another dtype packs on the host (bf16 -> bfp8 / bfp4) into a tagged tensorbin
+        def upload(value: Callable[[], torch.Tensor], name: str, mapper, memory_config, dtype=ttnn.bfloat16):
+            # a matmul weight of another dtype packs on the host (bf16 -> bfp8 / bfp4) into a tagged tensorbin;
+            # ``value`` runs only on a cache miss, so a warm start reads none of these checkpoint tensors
             return ttnn.as_tensor(
-                value.to(torch.bfloat16).contiguous(),
+                lambda: value().to(torch.bfloat16).contiguous(),
                 dtype=dtype,
                 layout=ttnn.TILE_LAYOUT,
                 device=mesh_device,
@@ -443,34 +444,34 @@ class Qwen38TTNNMoEWeights:
         # locally; no logits all-gather.
         local_intermediate = INTERMEDIATE_SIZE // MESH_SHAPE[1]
         router = upload(
-            source.router_weight.transpose(0, 1).reshape(1, 1, HIDDEN_SIZE, ROUTED_EXPERTS),
+            lambda: source.router_weight.transpose(0, 1).reshape(1, 1, HIDDEN_SIZE, ROUTED_EXPERTS),
             "router_replicated_dram_sharded",
             replicate_mapper,
             dram_sharded_weight_memory_config(mesh_device, HIDDEN_SIZE, ROUTED_EXPERTS),
         )
         shared_gate = upload(
-            source.shared_gate_proj.transpose(0, 1).reshape(1, 1, HIDDEN_SIZE, INTERMEDIATE_SIZE),
+            lambda: source.shared_gate_proj.transpose(0, 1).reshape(1, 1, HIDDEN_SIZE, INTERMEDIATE_SIZE),
             "shared_gate_dram_sharded",
             output_mapper,
             dram_sharded_weight_memory_config(mesh_device, HIDDEN_SIZE, local_intermediate),
             dtype=shared_dtype,
         )
         shared_up = upload(
-            source.shared_up_proj.transpose(0, 1).reshape(1, 1, HIDDEN_SIZE, INTERMEDIATE_SIZE),
+            lambda: source.shared_up_proj.transpose(0, 1).reshape(1, 1, HIDDEN_SIZE, INTERMEDIATE_SIZE),
             "shared_up_dram_sharded",
             output_mapper,
             dram_sharded_weight_memory_config(mesh_device, HIDDEN_SIZE, local_intermediate),
             dtype=shared_dtype,
         )
         shared_down = upload(
-            source.shared_down_proj.transpose(0, 1).reshape(1, 1, INTERMEDIATE_SIZE, HIDDEN_SIZE),
+            lambda: source.shared_down_proj.transpose(0, 1).reshape(1, 1, INTERMEDIATE_SIZE, HIDDEN_SIZE),
             "shared_down_dram_sharded",
             input_mapper,
             dram_sharded_weight_memory_config(mesh_device, local_intermediate, HIDDEN_SIZE),
             dtype=shared_dtype,
         )
         shared_scalar_gate = upload(
-            source.shared_scalar_gate.transpose(0, 1).reshape(1, 1, HIDDEN_SIZE, 1),
+            lambda: source.shared_scalar_gate.transpose(0, 1).reshape(1, 1, HIDDEN_SIZE, 1),
             "shared_scalar_gate_replicated_dram_sharded",
             replicate_mapper,
             dram_sharded_weight_memory_config(mesh_device, HIDDEN_SIZE, 1),
@@ -486,7 +487,7 @@ class Qwen38TTNNMoEWeights:
         if fused.resolve("shared_expert") is fused.kernel("shared_expert").fused:
             # the fused shared expert's one linear (ttnn/fused/shared_expert): device d's [gate | up | scalar | 0]
             shared_gate_up_scalar = upload(
-                fused.shared_expert.concat_shared_weights(
+                lambda: fused.shared_expert.concat_shared_weights(
                     source.shared_gate_proj.transpose(0, 1),
                     source.shared_up_proj.transpose(0, 1),
                     source.shared_scalar_gate.transpose(0, 1),

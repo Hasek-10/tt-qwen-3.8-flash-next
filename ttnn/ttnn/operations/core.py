@@ -8,12 +8,14 @@ import os
 import pathlib
 import re
 import stat
+import time
 from typing import Callable, Dict, List, Optional, Tuple, Union
 
 import ttnn.decorators
 from loguru import logger
 
 import ttnn
+from ttnn import parallel_load
 
 
 def _validate_file_extension(file_name: pathlib.Path):
@@ -683,6 +685,22 @@ ttnn.register_python_operation(name="ttnn.reallocate", golden_function=_golden_f
 ttnn.attach_golden_function(ttnn.reallocate, golden_function=_golden_function)
 
 
+def _load_flatbuffer(file_name: str, device: Optional[ttnn.MeshDevice]) -> ttnn.Tensor:
+    """``load_tensor_flatbuffer(file_name, device)`` with the device upload outside the GIL.
+
+    The native call holds the GIL for the whole read and upload.  Parsing to a host tensor
+    first (a lazy mmap, cheap) and then calling ``Tensor.to``, whose binding releases the GIL,
+    is the same native sequence (``to_device`` with the tensor's own serialized memory
+    config) while other Python threads, such as ``ttnn.parallel_load`` read-ahead and
+    hashing workers, keep running.  ``TT_PARALLEL_LOAD=0`` restores the one-call form.
+    """
+
+    if device is None or not parallel_load.enabled():
+        return ttnn._ttnn.tensor.load_tensor_flatbuffer(file_name, device)
+    host = ttnn._ttnn.tensor.load_tensor_flatbuffer(file_name, None)
+    return host.to(device, host.memory_config())
+
+
 def _load_tensor_from_owned_descriptor(
     descriptor: int,
     *,
@@ -699,7 +717,13 @@ def _load_tensor_from_owned_descriptor(
     try:
         if _stable_descriptor_contract(descriptor) != (signature, target):
             raise RuntimeError(f"File {caller_name} descriptor identity changed before tensor load")
-        tensor = ttnn._ttnn.tensor.load_tensor_flatbuffer(str(stable_path), device)
+        start = time.perf_counter()
+        tensor = _load_flatbuffer(str(stable_path), device)
+        parallel_load.TIMELINE.add(
+            "tensorbin_load" if device is None else "tensorbin_upload",
+            time.perf_counter() - start,
+            os.fstat(descriptor).st_size,
+        )
         try:
             after = _stable_descriptor_contract(descriptor)
         except RuntimeError as error:
@@ -830,7 +854,7 @@ def dump_tensor(
 
 @ttnn.register_python_operation(name="ttnn.as_tensor")
 def as_tensor(
-    tensor: Union["torch.Tensor"],  # TODO: add support for numpy.ndarray and other tensor types
+    tensor: Union["torch.Tensor", Callable[[], "torch.Tensor"]],  # TODO: add support for numpy.ndarray
     dtype: Optional[ttnn.DataType] = None,
     *,
     layout: Optional[ttnn.Layout] = ttnn.ROW_MAJOR_LAYOUT,
@@ -844,7 +868,9 @@ def as_tensor(
     Converts the `torch.Tensor` tensor into a `ttnn.Tensor`.
 
     Args:
-        tensor (torch.Tensor): the input tensor.
+        tensor (torch.Tensor | Callable[[], torch.Tensor]): the input tensor, or a zero-argument function
+            returning it.  With ``cache_file_name`` set, a function is called only on a cache miss, so a
+            warm start never reads or rearranges the source weights it would discard.
         dtype (ttnn.DataType, optional): The `ttnn` data type.
 
     Keyword args:
@@ -865,7 +891,11 @@ def as_tensor(
     if device is not None and memory_config is None:
         raise RuntimeError("memory_config must be specified when device is specified")
 
-    torch_tensor = tensor
+    source = tensor
+
+    def materialize() -> "torch.Tensor":
+        return source() if callable(source) else source
+
     dtype_name = dtype.name if dtype is not None else "None"
     layout_name = layout.name if layout is not None else "None"
 
@@ -889,7 +919,7 @@ def as_tensor(
         )
 
     if cache_file_name is None:
-        return torch_to_ttnn(tensor, dtype, layout, device, memory_config, mesh_mapper)
+        return torch_to_ttnn(materialize(), dtype, layout, device, memory_config, mesh_mapper)
 
     def from_torch_and_dump(
         tensor: "torch.Tensor",
@@ -921,14 +951,18 @@ def as_tensor(
     cache_path = pathlib.Path(cache_file_name)
 
     if not cache_path.exists() or not cache_path.is_file():
-        return from_torch_and_dump(tensor, dtype, layout, cache_file_name, mesh_mapper)
+        with parallel_load.TIMELINE.stage("as_tensor_convert"):
+            return from_torch_and_dump(materialize(), dtype, layout, cache_file_name, mesh_mapper)
 
     try:
-        tensor = ttnn._ttnn.tensor.load_tensor_flatbuffer(cache_file_name, device=device)
+        start = time.perf_counter()
+        tensor = _load_flatbuffer(cache_file_name, device)
+        parallel_load.TIMELINE.add("as_tensor_cache_hit", time.perf_counter() - start, cache_path.stat().st_size)
         logger.debug(f"Loaded cache for {cache_file_name} of shape {tensor.shape}")
     except RuntimeError as e:
         logger.warning(f"Failed to load cache for {cache_file_name}: {e}")
-        tensor = from_torch_and_dump(torch_tensor, dtype, layout, cache_file_name, mesh_mapper)
+        with parallel_load.TIMELINE.stage("as_tensor_convert"):
+            tensor = from_torch_and_dump(materialize(), dtype, layout, cache_file_name, mesh_mapper)
 
     return tensor
 
