@@ -9,6 +9,7 @@
 #   Q38_TIMING_DIR   default $Q38_CACHE_ROOT/load-timing
 #   TT_PARALLEL_LOAD, TT_PARALLEL_LOAD_WORKERS, TT_PARALLEL_LOAD_LOOKAHEAD, TT_PARALLEL_LOAD_PREFETCH_BYTES pass through.
 # --cold drops the Linux page cache first (asks for sudo), so the disk is measured rather than RAM.
+# Every start resets the boards with tt-smi -r first, like the systemd unit (Q38_NO_RESET=1 skips it).
 
 argparse --stop-nonopt cold -- $argv; or exit 2
 if test (count $argv) -lt 1
@@ -36,6 +37,21 @@ end
 if set -q _flag_cold
     echo "dropping the page cache (sudo)"
     sudo sh -c 'sync; echo 3 > /proc/sys/vm/drop_caches'; or exit 1
+end
+
+# Reset the boards before every start, as qwen38-server.service's ExecStartPre does, so each run begins from the same
+# device state (a board left by another process fails firmware init). Q38_NO_RESET=1 skips it; the reset is not timed.
+if not set -q Q38_NO_RESET
+    set -l smi (command -s tt-smi; or path filter -x ~/.tenstorrent-venv/bin/tt-smi)
+    if test -z "$smi[1]"
+        echo "tt-smi not found; set Q38_NO_RESET=1 to start without a board reset" >&2
+        exit 1
+    end
+    echo "[$label] resetting the boards ($smi[1] -r)"
+    $smi[1] -r >>$Q38_TIMING_DIR/$label.reset.log 2>&1; or begin
+        echo "tt-smi -r failed; see $Q38_TIMING_DIR/$label.reset.log" >&2
+        exit 1
+    end
 end
 
 # The flags of docs/QUIETBOX2.md, on a private port so a client never reaches this run.
