@@ -11,7 +11,7 @@
 # --cold drops the Linux page cache first (asks for sudo), so the disk is measured rather than RAM.
 # Every start resets the boards with tt-smi -r first, like the systemd unit (Q38_NO_RESET=1 skips it).
 
-argparse --stop-nonopt cold -- $argv; or exit 2
+argparse cold -- $argv; or exit 2
 if test (count $argv) -lt 1
     echo "usage: time_warm_start.fish LABEL [--cold] [-- extra server flags]" >&2
     exit 2
