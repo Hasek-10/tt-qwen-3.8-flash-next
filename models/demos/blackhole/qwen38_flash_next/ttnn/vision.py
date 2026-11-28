@@ -499,10 +499,16 @@ class VisionTower:
         trace: bool = False,
         probe: Callable[[str], None] | None = None,
         rows: int | None = None,
+        blocks: int | None = None,
     ) -> VisionTowerOutput:
         """One image.  ``trace`` keeps the block-0 input and every block output on device for the tests; ``probe``
-        is called with a stage name after each stage (allocator sampling); ``rows`` is the served row bucket."""
+        is called with a stage name after each stage (allocator sampling); ``rows`` is the served row bucket.
+        ``blocks`` is for the prewarm only: run the first ``blocks`` blocks instead of all ``config.depth`` (the
+        features are then not the image's); an image is always served through the whole tower."""
 
+        depth = self.config.depth if blocks is None else blocks
+        if isinstance(depth, bool) or type(depth) is not int or not 1 <= depth <= self.config.depth:
+            raise ValueError(f"blocks must be an int in [1, {self.config.depth}], got {blocks!r}")
         started = time.perf_counter()
         inputs = self.prepare(pixel_patches, grid_thw, rows)
         prepared = time.perf_counter()
@@ -515,7 +521,7 @@ class VisionTower:
         kept: dict[str, object] | None = {"embed": hidden, "blocks": []} if trace else None
         if probe is not None:
             probe("embed")
-        for index in range(self.config.depth):
+        for index in range(depth):
             block_input = hidden if not trace else ttnn.clone(hidden, memory_config=DRAM)
             hidden = self.tower_block(index, block_input, cos, sin, windows, probe)
             if trace:
@@ -544,19 +550,26 @@ class VisionTower:
     # Host views (tests, diagnostics)
     # ------------------------------------------------------------------------------------------------------------------
 
-    def prewarm_rows(self, rows: int) -> dict[str, float]:
+    def prewarm_rows(self, rows: int, *, blocks: int | None = None) -> dict[str, float]:
         """Compile the served program set of one row bucket: two zero images, one whose grid fills ``rows`` exactly
         (2 x rows/2 patches; the attention windows ``[0, rows]``) and one four patches short of it (2 x (rows/2 - 2);
         the windows ``[0, rows - 4, rows]``), since the windowed attention's program is keyed on the window tensor's
         shape as well as the rows: every image of the bucket is one of the two forms.  The outputs are released;
-        returns the two forwards' timings summed."""
+        returns the two forwards' timings summed.
+
+        ``blocks`` (default: the whole tower) is how many blocks each form runs between the embed and the merger.  One
+        block compiles the whole tower's set: the 27 blocks run the same ops on tensors of one spec (their weights
+        differ in buffers only), and a program-cache key hashes the op's attributes and each tensor's storage kind and
+        ``TensorSpec``, never a buffer address (``Tensor::attribute_values`` / ``DeviceStorage::attribute_values``,
+        hashed by the default ``compute_program_hash``; matmul and SDPA keep the default).  The served residency asks
+        for one block (``QWEN38_VISION_PREWARM``); the full tower is the A/B reference."""
 
         if rows % (2 * TILE) or rows < 2 * TILE:
             raise ValueError(f"a prewarm bucket must be a positive multiple of {2 * TILE} rows, got {rows}")
         timing: dict[str, float] = {}
         for patches in (rows, rows - 4):
             grid_thw = torch.tensor([[1, 2, patches // 2]], dtype=torch.long)
-            output = self.run_image(torch.zeros(patches, self.config.patch_dim), grid_thw, rows=rows)
+            output = self.run_image(torch.zeros(patches, self.config.patch_dim), grid_thw, rows=rows, blocks=blocks)
             ttnn.deallocate(output.features)
             for key, value in output.timing.items():
                 timing[key] = timing.get(key, 0.0) + value

@@ -6,8 +6,9 @@
 The served chain forbids program-cache misses once its captures exist, so an image may only run through programs that
 were compiled before the captures.  The tower therefore pads every image to one of ``VISION_ROW_BUCKETS`` (powers of
 two from 512 to 65,536 rows; 65,536 patches is the checkpoint's stock maximum image, 4096 x 4096 px) and the open runs
-two forwards per bucket (the filling and the padded window form) in the chain construction's warm hook, after the
-tower's weights are resident: eight compiled shape sets, every served image among them.  An image above the largest bucket is refused with the reason (nothing
+two forwards per bucket (the filling and the padded window form; each the embed, one block and the merger, which
+compiles the whole tower's set, ``QWEN38_VISION_PREWARM=full`` the 27 blocks) in the chain construction's warm hook,
+after the tower's weights are resident: eight compiled shape sets, every served image among them.  An image above the largest bucket is refused with the reason (nothing
 compiles at request time).  Padded patches form their own attention window (exact; ``ttnn/vision.py``), so a bucket
 costs time only: at most twice the rows of the image, at most twice its attention work.
 
@@ -30,6 +31,7 @@ compiles beside it.
 
 from __future__ import annotations
 
+import os
 import time
 from dataclasses import dataclass, field
 from typing import Any, Callable, Mapping, Sequence
@@ -82,6 +84,33 @@ PREWARM_SECONDS_STEADY_MEASURED = {
     32768: 8.52,
     65536: 30.1,
 }
+
+
+# What each prewarm form runs between the embed and the merger.  "block" (the default): block 0 only, which compiles the
+# whole tower's program set, since the 27 blocks run the same ops on tensors of one spec and a program-cache key never
+# holds a buffer address (``ttnn/vision.py`` ``prewarm_rows``); "full": all 27 blocks, the A/B reference (2026-11-28:
+# 39.2 s of a warm start's 48.0 s warm hook, the 65,536-row bucket's two forwards 27.4 s of it).  The constants above
+# that measured the prewarm (``PREWARM_*_MEASURED``, the ladder rule's READY costs) are the full mode's.
+VISION_PREWARM_VARIABLE = "QWEN38_VISION_PREWARM"
+VISION_PREWARM_MODES = ("block", "full")
+VISION_PREWARM_DEFAULT_MODE = "block"
+
+
+def vision_prewarm_mode(environ: Mapping[str, str] | None = None) -> str:
+    """The prewarm mode of this process: ``QWEN38_VISION_PREWARM`` (unset or empty = "block"); refuses any other value."""
+
+    value = (os.environ if environ is None else environ).get(VISION_PREWARM_VARIABLE, "") or VISION_PREWARM_DEFAULT_MODE
+    if value not in VISION_PREWARM_MODES:
+        raise ValueError(f"{VISION_PREWARM_VARIABLE} must be one of {VISION_PREWARM_MODES}, got {value!r}")
+    return value
+
+
+def prewarm_blocks(mode: str, depth: int) -> int:
+    """The blocks each prewarm form runs under ``mode``: one, or the whole tower's ``depth``."""
+
+    if mode not in VISION_PREWARM_MODES:
+        raise ValueError(f"prewarm mode must be one of {VISION_PREWARM_MODES}, got {mode!r}")
+    return depth if mode == "full" else 1
 
 
 def bucket_rows(patches: int, buckets: Sequence[int] = VISION_ROW_BUCKETS) -> int:
@@ -321,12 +350,19 @@ class Qwen38VisionResidency:
     dram_after_load: dict[str, Any] | None = None
     dram_after_prewarm: dict[str, Any] | None = None
     shortfall: str | None = None  # the image refusal's reason after a warm hook that did not fit; None otherwise
+    prewarm_mode: str | None = None  # None: ``QWEN38_VISION_PREWARM`` at construction (refused here if unknown)
+    # The mesh's program-cache entries before the prewarm and after each bucket (None on a mesh without the count):
+    # the "block" and "full" modes must add the same entries, bucket by bucket.
+    prewarm_program_cache_entries: list[int] | None = None
 
     def __post_init__(self) -> None:
         shape = tuple(int(v) for v in self.mesh_device.shape)
         if len(shape) != 2:
             raise ValueError(f"expected a two-dimensional mesh, got {shape}")
         self.dies = shape[1]
+        if self.prewarm_mode is None:
+            self.prewarm_mode = vision_prewarm_mode()
+        self.prewarm_blocks = prewarm_blocks(self.prewarm_mode, self.config.depth)
         self.buckets = tuple(sorted(set(int(b) for b in self.buckets)))
         if not self.buckets or any(b % 32 for b in self.buckets):
             raise ValueError(f"buckets must be tile multiples, got {self.buckets}")
@@ -388,22 +424,37 @@ class Qwen38VisionResidency:
         self.dram_after_prewarm = dict(self.dram_view())
 
     def vision_prewarm(self) -> list[dict[str, Any]]:
-        """One forward per bucket, ascending: the compiled shape sets of the served process, with the measured cost."""
+        """Both window forms per bucket, ascending, each through ``prewarm_blocks`` blocks: the compiled shape sets of
+        the served process, with the measured cost."""
 
         if self.tower is None:
             raise Qwen38VisionResidencyError("prewarm needs the resident tower")
+        count = getattr(self.mesh_device, "num_program_cache_entries", None)
+        entries = [int(count())] if callable(count) else None
         self.prewarm_records = []
         for rows in self.buckets:
             started = time.perf_counter()
-            timing = self.tower.prewarm_rows(rows)
+            timing = self.tower.prewarm_rows(rows, blocks=self.prewarm_blocks)
+            seconds = time.perf_counter() - started
+            if entries is not None:
+                entries.append(int(count()))
             self.prewarm_records.append(
-                {"rows": rows, "ready_seconds_measured": time.perf_counter() - started, "forward": timing}
+                {
+                    "rows": rows,
+                    "ready_seconds_measured": seconds,
+                    "blocks": self.prewarm_blocks,
+                    "program_cache_entries": None if entries is None else entries[-1],
+                    "forward": timing,
+                }
             )
+        self.prewarm_program_cache_entries = entries
         return self.prewarm_records
 
     def run_image_in_bucket(self, pixel_patches, grid_thw, **kwargs):
-        """One image in its bucket (the only entry the serving path takes)."""
+        """One image in its bucket (the only entry the serving path takes), always through the whole tower."""
 
+        if "blocks" in kwargs:
+            raise ValueError("a served image runs the whole tower; blocks is the prewarm's argument")
         reason = self.refusal_reason(int(pixel_patches.shape[0]))
         if reason is not None:
             raise Qwen38VisionResidencyError(reason)
@@ -431,6 +482,9 @@ class Qwen38VisionResidency:
             "stock_maximum_patches": STOCK_MAXIMUM_PATCHES,
             "admission": dict(self.admission),
             "load_seconds": self.load_seconds,
+            "prewarm_mode": self.prewarm_mode,
+            "prewarm_blocks": self.prewarm_blocks,
+            "prewarm_program_cache_entries": self.prewarm_program_cache_entries,
             "prewarm": list(self.prewarm_records),
             "prewarm_plan_modeled": prewarm_plan(self.buckets),
             "ladders": ladder_comparison(),
