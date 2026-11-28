@@ -20,7 +20,7 @@ for f in box_facts.fish time_warm_start.fish compare_starts.fish summarize.py
     git show perf/parallel-weight-load:models/demos/blackhole/qwen38_flash_next/tools/load_timing/$f > $t/$f; or exit 1
 end
 chmod +x $t/*.fish
-sudo -v; or exit 1   # one password prompt up front for the cold runs
+sudo -n true 2>/dev/null; or sudo -v; or exit 1   # the cold runs need sudo: no prompt under NOPASSWD, else one up front
 
 $t/box_facts.fish
 git switch -q perf/lanes-upstream-oct15; or exit 1
