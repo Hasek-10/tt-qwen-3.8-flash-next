@@ -38,7 +38,7 @@ import math
 import os
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 import torch
 from loguru import logger
@@ -594,6 +594,10 @@ class Qwen38TTNNQSAWeights:
         if config.rms_norm_eps != 1e-6:
             raise ValueError(f"pinned QSA RMS epsilon must be 1e-6, got {config.rms_norm_eps}")
 
+        # The checkpoint reads run only on a tensorbin miss: each source below is a memoized callable that
+        # ``upload`` hands ``ttnn.as_tensor`` unevaluated (as the MoE weights do), so a warm start reads none of these
+        # checkpoint tensors.  The geometry above is checked eagerly; the device tensors are validated as loaded.
+        @functools.cache
         def load(name: str, expected_shape: tuple[int, ...]) -> torch.Tensor:
             value = checkpoint.tensor(prefix + name)
             if tuple(value.shape) != expected_shape or value.dtype != torch.bfloat16:
@@ -602,18 +606,26 @@ class Qwen38TTNNQSAWeights:
                 )
             return value
 
-        qg = load("q_proj.weight", (2 * QUERY_WIDTH, HIDDEN_SIZE))
-        k = load("k_proj.weight", (KV_HEADS * HEAD_DIM, HIDDEN_SIZE))
-        v = load("v_proj.weight", (KV_HEADS * HEAD_DIM, HIDDEN_SIZE))
-        out = load("o_proj.weight", (HIDDEN_SIZE, QUERY_WIDTH))
-        q_norm = load("q_norm.weight", (HEAD_DIM,))
-        k_norm = load("k_norm.weight", (HEAD_DIM,))
-        index_qk = load(
-            "indexer.index_qk_proj.weight",
-            ((INDEX_QUERY_HEADS + INDEX_KV_HEADS) * INDEX_HEAD_DIM, HIDDEN_SIZE),
-        )
-        index_q_norm = load("indexer.q_layernorm.weight", (INDEX_HEAD_DIM,))
-        index_k_norm = load("indexer.k_layernorm.weight", (INDEX_HEAD_DIM,))
+        def qg() -> torch.Tensor:
+            return load("q_proj.weight", (2 * QUERY_WIDTH, HIDDEN_SIZE))
+
+        def k() -> torch.Tensor:
+            return load("k_proj.weight", (KV_HEADS * HEAD_DIM, HIDDEN_SIZE))
+
+        def v() -> torch.Tensor:
+            return load("v_proj.weight", (KV_HEADS * HEAD_DIM, HIDDEN_SIZE))
+
+        def index_qk() -> torch.Tensor:
+            return load(
+                "indexer.index_qk_proj.weight",
+                ((INDEX_QUERY_HEADS + INDEX_KV_HEADS) * INDEX_HEAD_DIM, HIDDEN_SIZE),
+            )
+
+        def index_q() -> torch.Tensor:
+            return index_qk()[: INDEX_QUERY_HEADS * INDEX_HEAD_DIM]
+
+        def index_k() -> torch.Tensor:
+            return index_qk()[INDEX_QUERY_HEADS * INDEX_HEAD_DIM :]
 
         cache = _cache_dir(
             cache_root,
@@ -627,10 +639,11 @@ class Qwen38TTNNQSAWeights:
         input_mapper = ttnn.ShardTensor2dMesh(mesh_device, mesh_shape=MESH_SHAPE, dims=(None, 2))
         replicate_mapper = replicate_tensor_2d_mesh_mapper(mesh_device)
 
-        def upload(value: torch.Tensor, name: str, mapper, memory_config, dtype=ttnn.bfloat16):
-            # a matmul weight of another dtype packs on the host (bf16 -> bfp8 / bfp4) into a tagged tensorbin
+        def upload(value: Callable[[], torch.Tensor], name: str, mapper, memory_config, dtype=ttnn.bfloat16):
+            # a matmul weight of another dtype packs on the host (bf16 -> bfp8 / bfp4) into a tagged tensorbin;
+            # ``value`` runs only on a cache miss
             return ttnn.as_tensor(
-                value.to(torch.bfloat16).contiguous(),
+                lambda: value().to(torch.bfloat16).contiguous(),
                 dtype=dtype,
                 layout=ttnn.TILE_LAYOUT,
                 device=mesh_device,
@@ -643,45 +656,45 @@ class Qwen38TTNNQSAWeights:
         # program; the renamed tensorbins deliberately orphan interleaved
         # caches.
         qg_tt = upload(
-            qg.transpose(0, 1).reshape(1, 1, HIDDEN_SIZE, 2 * QUERY_WIDTH),
+            lambda: qg().transpose(0, 1).reshape(1, 1, HIDDEN_SIZE, 2 * QUERY_WIDTH),
             "qg_dram_sharded",
             output_mapper,
             dram_sharded_weight_memory_config(mesh_device, HIDDEN_SIZE, 2 * LOCAL_QUERY_WIDTH),
             dtype=weight_dtype,
         )
         k_tt = upload(
-            _expanded_pair_kv(k).transpose(0, 1).reshape(1, 1, HIDDEN_SIZE, TP_SIZE * HEAD_DIM),
+            lambda: _expanded_pair_kv(k()).transpose(0, 1).reshape(1, 1, HIDDEN_SIZE, TP_SIZE * HEAD_DIM),
             "k_pair_grouped_dram_sharded",
             output_mapper,
             dram_sharded_weight_memory_config(mesh_device, HIDDEN_SIZE, HEAD_DIM),
             dtype=weight_dtype,
         )
         v_tt = upload(
-            _expanded_pair_kv(v).transpose(0, 1).reshape(1, 1, HIDDEN_SIZE, TP_SIZE * HEAD_DIM),
+            lambda: _expanded_pair_kv(v()).transpose(0, 1).reshape(1, 1, HIDDEN_SIZE, TP_SIZE * HEAD_DIM),
             "v_pair_grouped_dram_sharded",
             output_mapper,
             dram_sharded_weight_memory_config(mesh_device, HIDDEN_SIZE, HEAD_DIM),
             dtype=weight_dtype,
         )
         out_tt = upload(
-            out.transpose(0, 1).reshape(1, 1, QUERY_WIDTH, HIDDEN_SIZE),
+            lambda: load("o_proj.weight", (HIDDEN_SIZE, QUERY_WIDTH))
+            .transpose(0, 1)
+            .reshape(1, 1, QUERY_WIDTH, HIDDEN_SIZE),
             "out_dram_sharded",
             input_mapper,
             dram_sharded_weight_memory_config(mesh_device, LOCAL_QUERY_WIDTH, HIDDEN_SIZE),
             dtype=weight_dtype,
         )
 
-        index_q = index_qk[: INDEX_QUERY_HEADS * INDEX_HEAD_DIM]
-        index_k = index_qk[INDEX_QUERY_HEADS * INDEX_HEAD_DIM :]
         index_q_tt = upload(
-            index_q.transpose(0, 1).reshape(1, 1, HIDDEN_SIZE, INDEX_QUERY_HEADS * INDEX_HEAD_DIM),
+            lambda: index_q().transpose(0, 1).reshape(1, 1, HIDDEN_SIZE, INDEX_QUERY_HEADS * INDEX_HEAD_DIM),
             "index_q_dram_sharded",
             output_mapper,
             dram_sharded_weight_memory_config(mesh_device, HIDDEN_SIZE, INDEX_QUERY_HEADS_PER_DEVICE * INDEX_HEAD_DIM),
             dtype=weight_dtype,
         )
         index_k_tt = upload(
-            index_k.transpose(0, 1).reshape(1, 1, HIDDEN_SIZE, INDEX_HEAD_DIM),
+            lambda: index_k().transpose(0, 1).reshape(1, 1, HIDDEN_SIZE, INDEX_HEAD_DIM),
             "index_k_dram_sharded",
             replicate_mapper,
             dram_sharded_weight_memory_config(mesh_device, HIDDEN_SIZE, INDEX_HEAD_DIM),
@@ -689,7 +702,7 @@ class Qwen38TTNNQSAWeights:
         )
         # The served fused path's one-linear form of the five projections above: the same device blocks side by side.
         projections_tt = upload(
-            _merged_projections(qg, k, v, index_q, index_k),
+            lambda: _merged_projections(qg(), k(), v(), index_q(), index_k()),
             "qsa_proj_dram_sharded",
             output_mapper,
             dram_sharded_weight_memory_config(mesh_device, HIDDEN_SIZE, PROJECTIONS_WIDTH),
@@ -698,13 +711,18 @@ class Qwen38TTNNQSAWeights:
 
         # Qwen4Exp norms are zero-centred: the checkpoint stores delta-gamma.
         # Norm vectors are elementwise operands, not matmul weights: interleaved DRAM.
-        def norm(value: torch.Tensor, name: str):
-            return upload((value.float() + 1.0).reshape(1, 1, 1, -1), name, replicate_mapper, ttnn.DRAM_MEMORY_CONFIG)
+        def norm(checkpoint_name: str, expected_shape: tuple[int, ...], name: str):
+            return upload(
+                lambda: (load(checkpoint_name, expected_shape).float() + 1.0).reshape(1, 1, 1, -1),
+                name,
+                replicate_mapper,
+                ttnn.DRAM_MEMORY_CONFIG,
+            )
 
-        q_norm_tt = norm(q_norm, "q_norm_offset")
-        k_norm_tt = norm(k_norm, "k_norm_offset")
-        index_q_norm_tt = norm(index_q_norm, "index_q_norm_offset")
-        index_k_norm_tt = norm(index_k_norm, "index_k_norm_offset")
+        q_norm_tt = norm("q_norm.weight", (HEAD_DIM,), "q_norm_offset")
+        k_norm_tt = norm("k_norm.weight", (HEAD_DIM,), "k_norm_offset")
+        index_q_norm_tt = norm("indexer.q_layernorm.weight", (INDEX_HEAD_DIM,), "index_q_norm_offset")
+        index_k_norm_tt = norm("indexer.k_layernorm.weight", (INDEX_HEAD_DIM,), "index_k_norm_offset")
 
         mesh_contract.validate_tensor(qg_tt, placement=TensorPlacement.HEAD_SHARDED, shard_dim=3)
         mesh_contract.validate_tensor(k_tt, placement=TensorPlacement.KV_PAIR_GROUPED, shard_dim=3)

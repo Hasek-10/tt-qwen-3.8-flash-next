@@ -152,7 +152,9 @@ def test_the_weights_carry_the_merged_tensor_beside_the_five() -> None:
     assert list(fields)[-1] == "projections" and fields["projections"].default is None
     loader = _flat(qsa.Qwen38TTNNQSAWeights.from_checkpoint)
     assert (
-        'projections_tt=upload(_merged_projections(qg,k,v,index_q,index_k),"qsa_proj_dram_sharded",output_mapper,'
+        # the sources are memoized callables: the merge runs only on a tensorbin miss
+        'projections_tt=upload(lambda:_merged_projections(qg(),k(),v(),index_q(),index_k()),"qsa_proj_dram_sharded",'
+        "output_mapper,"
         "dram_sharded_weight_memory_config(mesh_device,HIDDEN_SIZE,PROJECTIONS_WIDTH),dtype=weight_dtype,)"
     ) in loader
     for name in (

@@ -41,7 +41,7 @@ from __future__ import annotations
 import functools
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any, Callable, Literal
 
 import torch
 
@@ -207,7 +207,13 @@ def _cache_dir(
 
 
 def _validate_exact_config(source: Qwen38GatedResidualWeights) -> None:
-    config = source.config
+    _validate_exact_placement(source.placement)
+
+
+def _validate_exact_placement(placement: Qwen38Placement) -> None:
+    """The pinned GR geometry of ``placement`` (``Qwen38GatedResidualWeights.config`` is its config)."""
+
+    config = placement.config
     exact = {
         "hidden_size": HIDDEN_SIZE,
         "residual_branches": RESIDUAL_BRANCHES,
@@ -222,8 +228,8 @@ def _validate_exact_config(source: Qwen38GatedResidualWeights) -> None:
     # The mesh mappers split one axis contiguously in mesh-column order; the
     # per-device weight blocks below are stacked in that same order.
     mesh_ranges = tuple((index * LOCAL_HIDDEN_SIZE, (index + 1) * LOCAL_HIDDEN_SIZE) for index in range(TP_SIZE))
-    if tuple(source.placement.hidden_ranges) != mesh_ranges:
-        raise ValueError(f"Qwen3.8 GR requires hidden ranges {mesh_ranges}, got {source.placement.hidden_ranges}")
+    if tuple(placement.hidden_ranges) != mesh_ranges:
+        raise ValueError(f"Qwen3.8 GR requires hidden ranges {mesh_ranges}, got {placement.hidden_ranges}")
 
 
 def _prepare_host_weights(source: Qwen38GatedResidualWeights) -> dict[str, torch.Tensor]:
@@ -326,23 +332,34 @@ class Qwen38TTNNGatedResidualWeights:
         tt_metal_sha: str,
     ) -> "Qwen38TTNNGatedResidualWeights":
         mesh_contract.validate_mesh(mesh_device)
-        if namespace == "backbone":
-            source = Qwen38GatedResidualWeights.from_checkpoint(
-                checkpoint,
-                placement,
-                layer_index=layer_index,
-                block=block,
-            )
-        elif namespace == "mtp":
-            source = Qwen38GatedResidualWeights.from_mtp_checkpoint(
-                checkpoint,
-                placement,
-                mtp_layer_index=layer_index,
-                block=block,
-            )
-        else:
+        if namespace not in ("backbone", "mtp"):
             raise ValueError(f"unsupported GR namespace {namespace!r}")
-        prepared = _prepare_host_weights(source)
+        # The configuration is checked eagerly; the checkpoint reads and the host preparation run only on a
+        # tensorbin miss: ``prepared`` is a memoized callable each upload hands ``ttnn.as_tensor`` unevaluated (as the
+        # MoE weights do), so a warm start reads none of these checkpoint tensors.  The device tensors are validated
+        # as loaded (``validate``).
+        if placement.config != checkpoint.config:
+            raise ValueError("checkpoint and placement configurations differ")
+        _validate_exact_placement(placement)
+
+        @functools.cache
+        def prepared() -> dict[str, torch.Tensor]:
+            if namespace == "backbone":
+                source = Qwen38GatedResidualWeights.from_checkpoint(
+                    checkpoint,
+                    placement,
+                    layer_index=layer_index,
+                    block=block,
+                )
+            else:
+                source = Qwen38GatedResidualWeights.from_mtp_checkpoint(
+                    checkpoint,
+                    placement,
+                    mtp_layer_index=layer_index,
+                    block=block,
+                )
+            return _prepare_host_weights(source)
+
         cache_dir = _cache_dir(
             cache_root,
             checkpoint,
@@ -356,9 +373,9 @@ class Qwen38TTNNGatedResidualWeights:
         hidden_output_mapper = ttnn.ShardTensor2dMesh(mesh_device, mesh_shape=MESH_SHAPE, dims=(None, 3))
         hidden_input_mapper = ttnn.ShardTensor2dMesh(mesh_device, mesh_shape=MESH_SHAPE, dims=(None, 2))
 
-        def upload(value: torch.Tensor, name: str, dtype, mapper, memory_config):
+        def upload(value: Callable[[], torch.Tensor], name: str, dtype, mapper, memory_config):
             return ttnn.as_tensor(
-                value.contiguous(),
+                lambda: value().contiguous(),
                 dtype=dtype,
                 layout=ttnn.TILE_LAYOUT,
                 device=mesh_device,
@@ -370,10 +387,14 @@ class Qwen38TTNNGatedResidualWeights:
         # New cache names: the quarter-scaled gamma and the twelve-tile row
         # weights must never load a stale cache written by the unfolded read.
         norm_scale = upload(
-            prepared["norm_scale"], "norm_scale_q_bm", ttnn.float32, hidden_output_mapper, ttnn.DRAM_MEMORY_CONFIG
+            lambda: prepared()["norm_scale"],
+            "norm_scale_q_bm",
+            ttnn.float32,
+            hidden_output_mapper,
+            ttnn.DRAM_MEMORY_CONFIG,
         )
         norm_scale_rows = upload(
-            prepared["norm_scale"].expand(-1, -1, ttnn.TILE_SIZE, -1),
+            lambda: prepared()["norm_scale"].expand(-1, -1, ttnn.TILE_SIZE, -1),
             "norm_scale_rows_q_bm",
             ttnn.float32,
             hidden_output_mapper,
@@ -381,14 +402,14 @@ class Qwen38TTNNGatedResidualWeights:
         )
         # The matmul weights are DRAM width-sharded for the decode program.
         down_inject = upload(
-            prepared["down_inject"],
+            lambda: prepared()["down_inject"],
             "down_inject_w384_dram_sharded",
             ttnn.bfloat16,
             hidden_input_mapper,
             dram_sharded_weight_memory_config(mesh_device, FLAT_LOCAL_WIDTH, PARTIAL_WIDTH),
         )
         up = upload(
-            prepared["up"],
+            lambda: prepared()["up"],
             "up_k384_dram_sharded",
             ttnn.bfloat16,
             hidden_output_mapper,
@@ -407,7 +428,7 @@ class Qwen38TTNNGatedResidualWeights:
             down_inject=down_inject,
             up=up,
             replicated_anchor=replicated_anchor,
-            epsilon=float(source.config.rms_norm_eps),
+            epsilon=float(placement.config.rms_norm_eps),
             layer_index=layer_index,
             block=block,
             namespace=namespace,

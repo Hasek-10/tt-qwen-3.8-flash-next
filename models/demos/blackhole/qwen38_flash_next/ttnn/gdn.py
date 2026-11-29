@@ -25,7 +25,7 @@ from __future__ import annotations
 import functools
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 import torch
 
@@ -418,18 +418,31 @@ class Qwen38TTNNGDNWeights:
         if projection_dtype not in DENSE_DTYPE_TAGS:
             raise ValueError("GDN projection weights must use BFLOAT16, BFLOAT8_B or BFLOAT4_B")
 
-        source = Qwen38GDNWeights.from_checkpoint(checkpoint, layer_index)
-        shards = tuple(source.device_shard(device_index) for device_index in range(TP_SIZE))
+        # The checkpoint reads and the host packing run only on a tensorbin miss: each value below is a callable
+        # ``ttnn.as_tensor`` materializes when it has no cache (as the MoE weights do), so a warm start reads none of
+        # these checkpoint tensors.  The device tensors are validated as loaded, below and in ``validate``.
+        @functools.cache
+        def source() -> Qwen38GDNWeights:
+            return Qwen38GDNWeights.from_checkpoint(checkpoint, layer_index)
+
+        @functools.cache
+        def shards() -> tuple:
+            return tuple(source().device_shard(device_index) for device_index in range(TP_SIZE))
+
         cache_dir = _cache_directory(cache_root, checkpoint, mesh_contract, layer_index, tt_metal_sha)
         dtype_tag = dense_dtype_tag(projection_dtype)
 
         # Each device-local TTNN linear weight is [K,N].  Concatenating the
         # transposed local blocks along N makes Shard(dim=3) select one whole
         # [q|k|v|z|a|b] block, rather than slicing through the stream boundary.
-        qkvzab_host = pack_projection_columns(shards)
         expected_qkvzab = (1, 1, HIDDEN_SIZE, TP_SIZE * PROJECTION_WIDTH_PER_DEVICE)
-        if tuple(qkvzab_host.shape) != expected_qkvzab:
-            raise RuntimeError(f"packed qkvzab shape {tuple(qkvzab_host.shape)} != {expected_qkvzab}")
+
+        def qkvzab_host() -> torch.Tensor:
+            packed = pack_projection_columns(shards())
+            if tuple(packed.shape) != expected_qkvzab:
+                raise RuntimeError(f"packed qkvzab shape {tuple(packed.shape)} != {expected_qkvzab}")
+            return packed
+
         # Projection weights are DRAM width-sharded for the decode matmul
         # program; the renamed tensorbins deliberately orphan interleaved
         # caches and the unpadded 4120-column packing.
@@ -471,11 +484,10 @@ class Qwen38TTNNGDNWeights:
 
         # Row-parallel output projection: each coordinate owns the checkpoint
         # columns for its twelve value heads, transposed to local [1536,2560].
-        out_host = torch.cat([shard.out.transpose(0, 1).contiguous() for shard in shards], dim=0).reshape(
-            1, 1, VALUE_WIDTH, HIDDEN_SIZE
-        )
         out = ttnn.as_tensor(
-            out_host,
+            lambda: torch.cat([shard.out.transpose(0, 1).contiguous() for shard in shards()], dim=0).reshape(
+                1, 1, VALUE_WIDTH, HIDDEN_SIZE
+            ),
             dtype=projection_dtype,
             layout=ttnn.TILE_LAYOUT,
             device=mesh_device,
@@ -484,10 +496,9 @@ class Qwen38TTNNGDNWeights:
             cache_file_name=cache_dir / f"out_dram_sharded.{dtype_tag}",
         )
 
-        def upload_head_vector(value: torch.Tensor, name: str, *, dtype):
-            value = value.reshape(1, 1, 1, -1).contiguous()
+        def upload_head_vector(value: Callable[[], torch.Tensor], name: str, *, dtype):
             return ttnn.as_tensor(
-                value,
+                lambda: value().reshape(1, 1, 1, -1).contiguous(),
                 dtype=dtype,
                 layout=ttnn.TILE_LAYOUT,
                 device=mesh_device,
@@ -501,24 +512,24 @@ class Qwen38TTNNGDNWeights:
         # are uploaded as FP32 to match the pinned SSM arithmetic.
         conv_taps = tuple(
             upload_head_vector(
-                torch.cat([shard.conv[:, 0, tap] for shard in shards], dim=0).to(torch.bfloat16),
+                lambda tap=tap: torch.cat([shard.conv[:, 0, tap] for shard in shards()], dim=0).to(torch.bfloat16),
                 f"conv-tap-{tap}.bf16",
                 dtype=ttnn.bfloat16,
             )
             for tap in range(CONV_KERNEL_SIZE)
         )
         dt_bias = upload_head_vector(
-            torch.cat([shard.dt_bias for shard in shards], dim=0).float(),
+            lambda: torch.cat([shard.dt_bias for shard in shards()], dim=0).float(),
             "dt-bias.fp32",
             dtype=ttnn.float32,
         )
         neg_exp_A = upload_head_vector(
-            -torch.exp(torch.cat([shard.A_log for shard in shards], dim=0).float()),
+            lambda: -torch.exp(torch.cat([shard.A_log for shard in shards()], dim=0).float()),
             "neg-exp-A.fp32",
             dtype=ttnn.float32,
         )
         norm = ttnn.as_tensor(
-            source.norm.reshape(1, 1, 1, HEAD_DIM).contiguous(),
+            lambda: source().norm.reshape(1, 1, 1, HEAD_DIM).contiguous(),
             dtype=ttnn.bfloat16,
             layout=ttnn.TILE_LAYOUT,
             device=mesh_device,
