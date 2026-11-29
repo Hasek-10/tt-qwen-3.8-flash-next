@@ -3704,8 +3704,7 @@ class Qwen38TracedChain:
                 f"program cache {after_capture} entries after capture vs {chain.program_cache_entries} before"
             )
         marker("after-chat-capture-checks")
-        for trace_id in chain.trace_ids():
-            UnsafeAllocationTracker(mesh).verify_before_replay(trace_id)
+        resident_decode.verify_traces_before_replay(UnsafeAllocationTracker(mesh), chain.trace_ids())
         marker("after-chat-trace-verify")
         chain.reset_and_seed(SEED_TOKEN_ID)
         marker("after-chat-reset-and-seed")

@@ -59,21 +59,20 @@ repeats the saving admission's arithmetic from the checkpoint on.
 from __future__ import annotations
 
 import itertools
+import os
 import time
 from dataclasses import dataclass, field, replace
 from typing import Any, Callable, Sequence
 
 import torch
-
-import ttnn
 from ttnn.unsafe_allocation_tracker import UnsafeAllocationTracker
 
+import ttnn
 from models.demos.blackhole.qwen38_flash_next.tools import resident_decode
 from models.demos.blackhole.qwen38_flash_next.tools.qwen38_chat_session import (
     CHUNK_PREFILL_MIN_ROWS,
     Qwen38PromptSnapshot,
 )
-from models.demos.blackhole.qwen38_flash_next.ttnn.contracts import CHUNK_ROWS, LONG_CHUNK_ROWS
 from models.demos.blackhole.qwen38_flash_next.tools.qwen38_lane_scheduler import (
     Qwen38LaneAdmitted,
     Qwen38LaneTicket,
@@ -81,6 +80,7 @@ from models.demos.blackhole.qwen38_flash_next.tools.qwen38_lane_scheduler import
 )
 from models.demos.blackhole.qwen38_flash_next.ttnn import gdn as gdn_module
 from models.demos.blackhole.qwen38_flash_next.ttnn import mtp_lanes, mtp_v2
+from models.demos.blackhole.qwen38_flash_next.ttnn.contracts import CHUNK_ROWS, LONG_CHUNK_ROWS
 from models.demos.blackhole.qwen38_flash_next.ttnn.lanes import (
     LEGACY_PREPARE_ENV,
     Qwen38LaneLayout,
@@ -558,9 +558,9 @@ class Qwen38LanesSession:
         self.output = output
         ttnn.mark_corruptible(output.readback)
         ttnn.synchronize_device(mesh)
-        tracker = UnsafeAllocationTracker(mesh)
-        for trace_id in (*chain.trace_ids(), verify_id, commit_id, draft_id):
-            tracker.verify_before_replay(trace_id)
+        resident_decode.verify_traces_before_replay(
+            UnsafeAllocationTracker(mesh), (*chain.trace_ids(), verify_id, commit_id, draft_id)
+        )
         after = _dram_view(mesh)
         self.dram["after_captures"] = after
         entries = resident_decode.program_cache_count(mesh)
