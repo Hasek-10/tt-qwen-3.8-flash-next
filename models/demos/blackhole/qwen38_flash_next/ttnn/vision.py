@@ -23,12 +23,14 @@ from __future__ import annotations
 import os
 import time
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Callable, Mapping
 
 import torch
 
 import ttnn
 from models.demos.blackhole.qwen38_flash_next.tools.checkpoint_budget import vision_resident_layout
+from models.demos.blackhole.qwen38_flash_next.ttnn import vision_weights
 from models.demos.blackhole.qwen38_flash_next.ttnn.vision_layout import (
     PADDED_HEAD_DIM,
     TILE,
@@ -178,9 +180,17 @@ class VisionTower:
     """The device tower over a host BF16 state dict (``Qwen38Checkpoint.vision_state_dict()``)."""
 
     def __init__(
-        self, mesh_device, state_dict: Mapping[str, torch.Tensor], config: VisionTowerConfig = VisionTowerConfig()
+        self,
+        mesh_device,
+        state_dict: Mapping[str, torch.Tensor],
+        config: VisionTowerConfig = VisionTowerConfig(),
+        *,
+        weight_cache_dir: str | Path | None = None,
     ):
         self.mesh_device = mesh_device
+        # Where ``load`` caches the device weights (``ttnn/vision_weights.py``); None builds the layout every load.
+        self.weight_cache_dir = None if weight_cache_dir is None else Path(weight_cache_dir)
+        self.weight_load_report: dict | None = None
         self.config = config
         self.mesh_shape = _mesh_shape(mesh_device)
         self.dies = self.mesh_shape[1]
@@ -258,7 +268,11 @@ class VisionTower:
 
         if self.weights is not None:
             return self.resident_bytes()
+        if self.weight_cache_dir is not None and vision_weights.weight_cache_enabled():
+            return self._load_cached()
+        started = time.perf_counter()
         layout = tower_layout(self.state_dict, self.config)
+        layout_seconds = time.perf_counter() - started
         self.weights = _Weights(
             patch_weight=None,
             patch_bias=None,
@@ -283,6 +297,46 @@ class VisionTower:
         weights.merger_fc2_weight = self._upload_weight(layout["merger_fc2_weight"], shard_columns=True)
         weights.merger_fc2_bias = self._upload_weight(layout["merger_fc2_bias"], shard_columns=True)
         weights.rotary_transformation = self._upload_weight(layout["rotary_transformation"])
+        self.weight_load_report = {
+            "mode": "layout",
+            "directory": None,
+            "tensors": len(weights.uploaded),
+            "hits": 0,
+            "misses": None,
+            "layout_seconds": layout_seconds,
+        }
+        return self.resident_bytes()
+
+    def _load_cached(self) -> int:
+        """``load`` through the dense component cache: the same tensors, in the same order, the layout built only for
+        the tensors a cache lacks (``ttnn/vision_weights.py``)."""
+
+        tensors, self.weight_load_report = vision_weights.tower_weights(
+            self.mesh_device,
+            self.state_dict,
+            self.config,
+            self.weight_cache_dir,
+            replicate=self._replicate,
+            shard_columns=self._shard_columns,
+            dies=self.dies,
+        )
+        block = vision_weights.block_name
+        self.weights = _Weights(
+            patch_weight=tensors["patch_weight"],
+            patch_bias=tensors["patch_bias"],
+            blocks=[
+                _Block(**{name: tensors[block(index, name)] for name in vision_weights.BLOCK_TENSORS})
+                for index in range(self.config.depth)
+            ],
+            merger_norm_weight=tensors["merger_norm_weight"],
+            merger_norm_bias=tensors["merger_norm_bias"],
+            merger_fc1_weight=tensors["merger_fc1_weight"],
+            merger_fc1_bias=tensors["merger_fc1_bias"],
+            merger_fc2_weight=tensors["merger_fc2_weight"],
+            merger_fc2_bias=tensors["merger_fc2_bias"],
+            rotary_transformation=tensors["rotary_transformation"],
+            uploaded=list(tensors.values()),
+        )
         return self.resident_bytes()
 
     def free(self) -> None:

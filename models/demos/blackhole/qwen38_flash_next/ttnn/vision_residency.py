@@ -354,6 +354,9 @@ class Qwen38VisionResidency:
     # The mesh's program-cache entries before the prewarm and after each bucket (None on a mesh without the count):
     # the "block" and "full" modes must add the same entries, bucket by bucket.
     prewarm_program_cache_entries: list[int] | None = None
+    # The tower's device-weight cache (``ttnn/vision_weights.py``; the builder passes its dense component root's
+    # ``vision`` directory); None builds the layout on every load.
+    weight_cache_dir: Any = None
 
     def __post_init__(self) -> None:
         shape = tuple(int(v) for v in self.mesh_device.shape)
@@ -416,7 +419,7 @@ class Qwen38VisionResidency:
         from models.demos.blackhole.qwen38_flash_next.ttnn.vision import VisionTower
 
         started = time.perf_counter()
-        self.tower = VisionTower(self.mesh_device, self.state_dict, self.config)
+        self.tower = VisionTower(self.mesh_device, self.state_dict, self.config, weight_cache_dir=self.weight_cache_dir)
         self.tower.load()
         self.load_seconds = time.perf_counter() - started
         self.dram_after_load = dict(self.dram_view())
@@ -482,6 +485,8 @@ class Qwen38VisionResidency:
             "stock_maximum_patches": STOCK_MAXIMUM_PATCHES,
             "admission": dict(self.admission),
             "load_seconds": self.load_seconds,
+            # How the weights loaded: through the cache (its hits and misses) or from the layout.
+            "weight_cache": None if self.tower is None else getattr(self.tower, "weight_load_report", None),
             "prewarm_mode": self.prewarm_mode,
             "prewarm_blocks": self.prewarm_blocks,
             "prewarm_program_cache_entries": self.prewarm_program_cache_entries,

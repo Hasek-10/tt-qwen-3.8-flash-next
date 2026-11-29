@@ -33,6 +33,7 @@ WRITER_ROOTS = (
     (f"{Q38}/ttnn/prefill_dense.py", "build_prefill_dense_weights"),
     (f"{Q38}/ttnn/embedding.py", "Qwen38IOCache"),
     (f"{Q38}/ttnn/embedding.py", "Qwen38TTNNModelIOWeights"),
+    (f"{Q38}/ttnn/vision_weights.py", "tower_weights"),
 )
 # Cached as_tensor calls that are not the dense caches: the BF4 expert cache has its own converter-digest identity.
 OTHER_CACHES = {f"{Q38}/ttnn/bf4.py"}
