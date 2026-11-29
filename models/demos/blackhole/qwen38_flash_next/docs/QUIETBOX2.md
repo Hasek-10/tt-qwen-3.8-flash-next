@@ -206,6 +206,58 @@ had a median of 2.2 s and a 90th percentile of 18.5 s (2026-10-30 to 10-31).
    --url http://127.0.0.1:8000 --levels 6 --turns 6` runs six agents for six turns each, every turn the whole
    conversation with a tool defined. Pause any other client first: its six agents take all six lanes.
 
+## Startup options
+
+### Verification between starts
+
+The BF4 expert cache (64.6 GiB) and the model I/O cache (1.9 GB) are SHA-256 verified against their manifests. A
+start now hashes only what is not covered by `verification-ledger.json`, the ledger beside each cache's manifest:
+an artifact is trusted without hashing when it is the file its last full hash read (same device, inode, size,
+modification and status-change time) and that hash is less than 24 hours old. Anything else is hashed, and a hash
+rewrites the artifact's entry, so each cache is hashed in full at most about once a day. A corrupt private copy, a
+replaced file, a write, a `chmod` or a new hard link moves one of those fields, so the artifact is hashed, and a bad
+artifact fails the start before READY with the established error. What trust cannot see is a byte that changes
+without any metadata moving, such as a device-level bit flip; the trust window bounds that. READY's `verification`
+record reports the mode and how many artifacts were trusted or hashed. `QWEN38_VERIFY_MODE=full` hashes everything
+on every start; `QWEN38_VERIFY_TRUST_HOURS` sets the window.
+
+### glibc malloc tunables
+
+`run_qwen38_chat_server.sh` exports `GLIBC_TUNABLES=glibc.malloc.tcache_count=1024:glibc.malloc.trim_threshold=4294967296:glibc.malloc.mmap_threshold=33554432:glibc.malloc.top_pad=67108864`
+unless `GLIBC_TUNABLES` is already set: a larger per-thread allocation cache, and freed memory kept rather than
+trimmed and unmapped. A warm start reaches READY about 1.3 s sooner from its first phase marker (two starts each
+way, alternating, 2026-11-29); the cost is that the process keeps the memory it frees. The launcher prints the value
+it runs with. `QWEN38_MALLOC_TUNABLES=0` runs with glibc's defaults.
+
+### Retrying at once after a skipped reset (opt-in)
+
+A start straight after a clean stop skips the board reset. Twice in about 20 such starts (2026-11-29) device 1's
+power state could not be set at the mesh open (`Setting power state failed on device 1`, then
+`NOC0 is hung on PCIe device ID 1`): the start fails, systemd waits `RestartSec=30`, and the next start resets. With
+these unit lines the launcher runs the server under `tools/reset_retry.sh`, which resets and starts once more at
+once, so such a start costs the 43 s reset rather than the reset plus 30 s:
+
+```ini
+Environment=QWEN38_LAUNCHER_RESET_RETRY=1
+Environment=QWEN38_RESET_SMI=/home/ttuser/.tenstorrent-venv/bin/tt-smi
+KillMode=mixed
+ExecStartPre=-/usr/bin/python3 -I /data/flash-next/models/demos/blackhole/qwen38_flash_next/tools/reset_if_needed.py \
+    --cache-root /data/qwen38-cache --smi /home/ttuser/.tenstorrent-venv/bin/tt-smi \
+    --decision-file /data/qwen38-cache/runs/.reset-decision
+```
+
+The retry happens only when the helper's decision for this start was `skip` (written in the last 10 minutes), the
+server exited non-zero, its run directory has no READY, and no stop was asked for; the second start gets a new run
+directory. `KillMode=mixed` sends systemd's SIGTERM to the wrapper alone, which forwards it once. Without
+`QWEN38_LAUNCHER_RESET_RETRY` the launcher execs the server as before (the timing harness relies on that).
+
+### Tokenizer check
+
+The server refuses a transformers release that rewrites the tokenizer backend: the loaded backend must serialize
+exactly as `tokenizer.json` parsed by `tokenizers` does. That reference parse is kept between starts as a digest under
+`QWEN38_TOKENIZER_CACHE_DIR` (default `~/.cache/qwen38`), keyed by the file's SHA-256 and the `tokenizers` build;
+a start whose backend matches it skips the parse (about 0.33 s), and anything else parses and compares as before.
+
 ## Known issues on the QuietBox 2
 
 - **A start right after `tt-smi -r` can fail at the mesh open** with `MMIO per-op timeout: 4B load took 220641 us`:

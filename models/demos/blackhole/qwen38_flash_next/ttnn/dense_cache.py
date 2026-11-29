@@ -69,6 +69,7 @@ DENSE_CACHE_SOURCES = (
     f"{_Q38}/ttnn/ple.py",
     f"{_Q38}/ttnn/prefill_dense.py",
     f"{_Q38}/ttnn/qsa.py",
+    f"{_Q38}/ttnn/verification_ledger.py",  # reached from Qwen38IOCache (its trust ledger); shapes no bytes
     "ttnn/ttnn/operations/core.py",
 )
 # The shared libraries behind ``ttnn._ttnn`` that convert, tilize, pack and serialize (``_ttnn.so`` itself is the
