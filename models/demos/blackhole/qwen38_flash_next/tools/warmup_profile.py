@@ -6,12 +6,12 @@ where the program cache grows.
 
 Between two phase markers the wall time splits into the time the host spent blocked on the device (inside
 ``ttnn.synchronize_device``, ``ttnn.event_synchronize`` and ``ttnn.to_torch``: the in-order queue drains first, so a
-blocking read waits for every earlier op) and the rest, which is the host's own work (Python, program lookup or
-creation, enqueue).  ``ttnn.from_device`` is not wrapped: the chain admits the runtime by that function's own
-signature (``resident_decode.b5b_runtime_surface``), and its ``blocking=False`` form does not wait.  Wrappers keep the
-original's metadata (``functools.wraps``).  Each decoder layer's forward calls are recorded with their host seconds and the program-cache
-entries before and after, which shows whether a layer type's programs repeat across the 48 layers.  Recording stops
-at ``chat-server-ready``.  One JSON line per marker and per layer call goes to PATH.
+blocking read waits for every earlier op) and the rest, the host's own work (Python, program lookup or creation,
+enqueue).  ``ttnn.from_device`` is not wrapped: the chain admits the runtime by that function's own signature
+(``resident_decode.b5b_runtime_surface``), and its ``blocking=False`` form does not wait.  Wrappers keep the
+original's metadata (``functools.wraps``).  Each decoder layer's forward calls are recorded with their host seconds
+and the program-cache entries before and after, which shows whether a layer type's programs repeat across the 48
+layers.  Recording stops at ``chat-server-ready``.  One JSON line per marker and per layer call goes to PATH.
 """
 
 from __future__ import annotations
