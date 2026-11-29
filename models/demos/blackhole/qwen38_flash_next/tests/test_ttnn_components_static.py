@@ -24,6 +24,8 @@ from models.demos.blackhole.qwen38_flash_next.config import CONFIG_SHA256
 from models.demos.blackhole.qwen38_flash_next.ttnn import final_mixer as final_mixer_module
 from models.demos.blackhole.qwen38_flash_next.ttnn import gdn as gdn_module
 from models.demos.blackhole.qwen38_flash_next.ttnn import gr as gr_module
+from models.demos.blackhole.qwen38_flash_next.ttnn import layer as layer_module
+from models.demos.blackhole.qwen38_flash_next.ttnn import model as model_module
 from models.demos.blackhole.qwen38_flash_next.ttnn import moe as moe_module
 from models.demos.blackhole.qwen38_flash_next.ttnn import mtp as mtp_module
 from models.demos.blackhole.qwen38_flash_next.ttnn import ple as ple_module
@@ -36,9 +38,7 @@ from models.demos.blackhole.qwen38_flash_next.ttnn.builder import (
     validate_builder_static_contract,
 )
 from models.demos.blackhole.qwen38_flash_next.ttnn.embedding import Qwen38IOCacheIdentity
-from models.demos.blackhole.qwen38_flash_next.ttnn.gdn import validate_gdn_static_contract
-from models.demos.blackhole.qwen38_flash_next.ttnn import layer as layer_module
-from models.demos.blackhole.qwen38_flash_next.ttnn.gdn import Qwen38TTNNGDN
+from models.demos.blackhole.qwen38_flash_next.ttnn.gdn import Qwen38TTNNGDN, validate_gdn_static_contract
 from models.demos.blackhole.qwen38_flash_next.ttnn.layer import (
     Qwen38TTNNDecoderLayer,
     Qwen38TTNNDecoderLayerGenericState,
@@ -48,7 +48,6 @@ from models.demos.blackhole.qwen38_flash_next.ttnn.layer import (
 )
 from models.demos.blackhole.qwen38_flash_next.ttnn.layer import Qwen38TTNNPLEResult as LayerPLEResult
 from models.demos.blackhole.qwen38_flash_next.ttnn.layer import validate_layer_static_contract
-from models.demos.blackhole.qwen38_flash_next.ttnn import model as model_module
 from models.demos.blackhole.qwen38_flash_next.ttnn.model import (
     EXPECTED_CONFIG_SHA256,
     Qwen38TTNNGenericDecodeOutput,
@@ -1231,7 +1230,10 @@ def test_generic_layer_state_lifecycle_is_in_place_and_per_component(monkeypatch
     assert "state.ple.reset_inplace()" in reset
     assert "allocate" not in reset and "reset_state(" not in reset
     allocate = inspect.getsource(Qwen38TTNNDecoderLayer.allocate_generic_state)
-    assert "self.attention.allocate_generic_state()" in allocate and "self.attention.allocate_state()" in allocate
+    assert (
+        "self.attention.allocate_generic_state(device_zeros=device_zeros)" in allocate
+        and "self.attention.allocate_state()" in allocate
+    )
     release = inspect.getsource(Qwen38TTNNDecoderLayer._release_generic_attention_state)
     assert "self.attention.release_generic_state(attention_state)" in release
 
@@ -1581,6 +1583,6 @@ def test_generic_model_body_source_has_no_host_position_and_advances_as_its_last
     assert "Qwen38TTNNRoPETable.build(" in allocate
     assert "qsa_module.Qwen38TTNNQSAPositionConstants.build(" in allocate
     assert "Qwen38TTNNDevicePosition.allocate(self.mesh_device, self.mesh_contract, position=0)" in allocate
-    assert "layer.allocate_generic_state()" in allocate
+    assert "layer.allocate_generic_state(device_zeros=device_zeros)" in allocate
     # The per-position paths are untouched: the eager body still uploads RoPE per position.
     assert "self.rope.for_position(state.position)" in inspect.getsource(Qwen38TTNNTextModel.prepare_decode_inputs)
