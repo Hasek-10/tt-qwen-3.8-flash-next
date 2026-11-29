@@ -149,6 +149,21 @@ had a median of 2.2 s and a 90th percentile of 18.5 s (2026-10-30 to 10-31).
    --url http://127.0.0.1:8000 --levels 6 --turns 6` runs six agents for six turns each, every turn the whole
    conversation with a tool defined. Pause any other client first: its six agents take all six lanes.
 
+## Startup options
+
+### Verification between starts
+
+The BF4 expert cache (64.6 GiB) and the model I/O cache (1.9 GB) are SHA-256 verified against their manifests. A
+start now hashes only what is not covered by `verification-ledger.json`, the ledger beside each cache's manifest:
+an artifact is trusted without hashing when it is the file its last full hash read (same device, inode, size,
+modification and status-change time) and that hash is less than 24 hours old. Anything else is hashed, and a hash
+rewrites the artifact's entry, so each cache is hashed in full at most about once a day. A corrupt private copy, a
+replaced file, a write, a `chmod` or a new hard link moves one of those fields, so the artifact is hashed, and a bad
+artifact fails the start before READY with the established error. What trust cannot see is a byte that changes
+without any metadata moving, such as a device-level bit flip; the trust window bounds that. READY's `verification`
+record reports the mode and how many artifacts were trusted or hashed. `QWEN38_VERIFY_MODE=full` hashes everything
+on every start; `QWEN38_VERIFY_TRUST_HOURS` sets the window.
+
 ## Known issues on the QuietBox 2
 
 - **A start right after `tt-smi -r` can fail at the mesh open** with `MMIO per-op timeout: 4B load took 220641 us`:

@@ -20,6 +20,11 @@ Nothing here changes what is hashed or the bytes of any cache: ``bf4.py`` (a BF4
 cache key and the converted slots stay as they are.  ``QWEN38_BF4_BACKGROUND_VERIFY=0`` or ``TT_PARALLEL_LOAD=0``
 restores the up-front inventory and the read-ahead.  ``QWEN38_BF4_VERIFY_WORKERS`` sets the pool size (default: the
 ``ttnn.parallel_load`` worker count).
+
+Between starts, a layer whose two artifacts are unchanged since their last full hash, less than a day ago, is trusted
+without hashing (``ttnn/verification_ledger.py``; ``QWEN38_VERIFY_MODE=full`` hashes every layer): its session trust
+is seeded from the ledger, so ``load_layer`` still revalidates the record, the retained descriptors and their
+signatures exactly as after a hash.
 """
 
 from __future__ import annotations
@@ -31,7 +36,8 @@ from collections.abc import Iterable, Mapping
 from concurrent.futures import Future, ThreadPoolExecutor
 from typing import Optional
 
-from models.demos.blackhole.qwen38_flash_next.ttnn.bf4 import BF4LayerRecord, Qwen38BF4Cache
+from models.demos.blackhole.qwen38_flash_next.ttnn.bf4 import BF4Artifact, BF4LayerRecord, Qwen38BF4Cache
+from models.demos.blackhole.qwen38_flash_next.ttnn.verification_ledger import VerificationLedger
 from ttnn import parallel_load
 
 BACKGROUND_ENV = "QWEN38_BF4_BACKGROUND_VERIFY"
@@ -80,6 +86,93 @@ class Qwen38BF4BackgroundCache(Qwen38BF4Cache):
         self._background_started_at: float | None = None
         self._background_failure: BaseException | None = None
         self._background_wall_recorded = False
+        # (A cache built without the base initializer, a test double, has no manifest: no ledger, every layer hashes.)
+        manifest_path = getattr(self, "manifest_path", None)
+        self._ledger = None if manifest_path is None else VerificationLedger(manifest_path)
+        self._trusted_slots: set[Slot] = set()
+
+    # -- trust between starts (ttnn/verification_ledger.py) --------------------------------------------------------
+
+    def _manifest_record(self, slot: Slot) -> BF4LayerRecord | None:
+        """The slot's manifest record parsed exactly as ``Qwen38BF4Cache.verify_layer`` parses it, or ``None`` when
+        absent or malformed (the base method then raises its own error).  A record this parse builds differently would
+        fail the base method's ``cached[0] == record`` check, which hashes: a mismatch costs a hash, never trust."""
+
+        try:
+            document = self._read_manifest()
+            raw = None if document is None else document["layers"].get(f"{slot[0]}:{slot[1]}")
+            if type(raw) is not dict:
+                return None
+            artifacts = {}
+            for name in ("w0_w1", "w2"):
+                data = dict(raw[name])
+                if type(data["logical_shape"]) is not list:
+                    return None
+                data["logical_shape"] = tuple(data["logical_shape"])
+                artifacts[name] = BF4Artifact(**data)
+            if type(raw["expert_ranges"]) is not list or any(type(pair) is not list for pair in raw["expert_ranges"]):
+                return None
+            return BF4LayerRecord(
+                namespace=raw["namespace"],
+                layer_index=raw["layer_index"],
+                expert_ranges=tuple(tuple(pair) for pair in raw["expert_ranges"]),
+                ring_size=raw["ring_size"],
+                **artifacts,
+            )
+        except Exception:  # noqa: BLE001 - any doubt hashes (the base method reports the record's own error)
+            return None
+
+    def _trust_from_ledger(self, slot: Slot) -> bool:
+        """Seed the slot's session trust from the ledger when both artifacts are unchanged since a recent full hash."""
+
+        if self._ledger is None:
+            return False
+        record = self._manifest_record(slot)
+        if record is None:
+            return False
+        try:
+            w01_path, w2_path = self._validate_record(record, namespace=slot[0], layer_index=slot[1])
+        except Exception:  # noqa: BLE001 - the base method raises the record's own error
+            return False
+        signatures = self._ledger.trusted_signatures(
+            f"{slot[0]}:{slot[1]}",
+            {"w0_w1": (record.w0_w1.sha256, w01_path), "w2": (record.w2.sha256, w2_path)},
+        )
+        if signatures is None:
+            return False
+        self._verified_layers[slot] = (record, (signatures["w0_w1"], signatures["w2"]))
+        return True
+
+    def _verify_with_ledger(self, slot: Slot) -> tuple[BF4LayerRecord | None, str]:
+        """``Qwen38BF4Cache.verify_layer`` with trust between starts: (record, ``"trusted"`` | ``"hashed"`` |
+        ``"session"``); a layer hashed here gets its ledger entry (written by ``flush_verification_ledger``)."""
+
+        verified = getattr(self, "_verified_layers", None)
+        if self._ledger is None or verified is None:
+            return Qwen38BF4Cache.verify_layer(self, *slot), "hashed"
+        known = slot in verified
+        trusted = not known and self._trust_from_ledger(slot)
+        record = Qwen38BF4Cache.verify_layer(self, *slot)
+        if record is None or known:
+            return record, "session"
+        if trusted:
+            self._trusted_slots.add(slot)
+            self._ledger.note_trusted()
+            return record, "trusted"
+        cached = self._verified_layers.get(slot)
+        if cached is not None and cached[0] == record:
+            self._ledger.record(
+                f"{slot[0]}:{slot[1]}",
+                {"w0_w1": (record.w0_w1.sha256, cached[1][0]), "w2": (record.w2.sha256, cached[1][1])},
+            )
+        return record, "hashed"
+
+    def flush_verification_ledger(self) -> None:
+        if self._ledger is not None:
+            self._ledger.flush()
+
+    def verification_summary(self) -> dict | None:
+        return None if self._ledger is None else self._ledger.summary()
 
     # -- the inventory ------------------------------------------------------------------------------------------
 
@@ -142,10 +235,11 @@ class Qwen38BF4BackgroundCache(Qwen38BF4Cache):
 
     def _verify_in_background(self, slot: Slot) -> BF4LayerRecord | None:
         start = time.perf_counter()
-        # The base method, not ``self.verify_layer``: this is the verification the others wait for.
-        record = Qwen38BF4Cache.verify_layer(self, *slot)
+        # Not ``self.verify_layer``: this is the verification the others wait for.
+        record, outcome = self._verify_with_ledger(slot)
         nbytes = 0 if record is None else record.w0_w1.bytes + record.w2.bytes
-        parallel_load.TIMELINE.add("bf4_verify", time.perf_counter() - start, nbytes)
+        stage = "bf4_verify_trusted" if outcome == "trusted" else "bf4_verify"
+        parallel_load.TIMELINE.add(stage, time.perf_counter() - start, nbytes)
         return record
 
     def _note_failure(self, future: Future) -> None:
@@ -193,6 +287,7 @@ class Qwen38BF4BackgroundCache(Qwen38BF4Cache):
             executor.shutdown(wait=True)
         if record_wall:
             parallel_load.TIMELINE.add("bf4_background_verify_wall", time.perf_counter() - self._background_started_at)
+        self.flush_verification_ledger()
 
     def cancel_background_verification(self) -> None:
         """Cancel verifications that have not started (a failed start); running ones finish their file."""
@@ -209,18 +304,48 @@ class Qwen38BF4BackgroundCache(Qwen38BF4Cache):
 
     def verify_layer(self, namespace: str, layer_index: int) -> BF4LayerRecord | None:
         self._wait((namespace, layer_index))
-        return super().verify_layer(namespace, layer_index)
+        return self._verify_with_ledger((namespace, layer_index))[0]
 
     def verify_layers(self, slots) -> tuple[BF4LayerRecord | None, ...]:
         slots = tuple(slots)
         for slot in slots:  # in slot order: the first failing slot raises, as the base method's does
             self._wait(slot)
-        return super().verify_layers(slots)
+        records = super().verify_layers(slots)  # each slot through ``self.verify_layer``
+        self.flush_verification_ledger()
+        return records
 
     def prefetch_layer(self, namespace: str, layer_index: int) -> int:
-        """A verified-in-background layer was just read in full by its verification: wait for it, read nothing."""
+        """A verified-in-background layer was just read in full by its verification: wait for it, read nothing.  A
+        layer trusted from the ledger was not read: the kernel is asked to read it ahead instead (``_advise_trusted``),
+        without the ordinary read-ahead's copy through a discarded buffer, which on a warm page cache only takes memory
+        bandwidth from the uploads (2026-11-29: target build 9.8 s against 7.6 s hashing, warm)."""
 
-        if (namespace, layer_index) in self._background:
-            self._wait((namespace, layer_index))
-            return 0
+        slot = (namespace, layer_index)
+        if slot in self._background:
+            self._wait(slot)
+            return self._advise_trusted(slot) if slot in self._trusted_slots else 0
+        if slot in self._trusted_slots:
+            return self._advise_trusted(slot)
         return super().prefetch_layer(namespace, layer_index)
+
+    def _advise_trusted(self, slot: Slot) -> int:
+        """``posix_fadvise(WILLNEED)`` on a trusted layer's two artifacts: nothing for pages already cached, an
+        asynchronous read from disk otherwise (a cold start).  Best effort; reads no bytes itself."""
+
+        cached = self._verified_layers.get(slot)
+        if cached is None:
+            return 0
+        try:
+            paths = self._validate_record(cached[0], namespace=slot[0], layer_index=slot[1])
+        except Exception:  # noqa: BLE001 - load_layer reports the record's own error
+            return 0
+        for path in paths:
+            try:
+                descriptor = os.open(path, os.O_RDONLY | os.O_CLOEXEC | os.O_NOFOLLOW)
+                try:
+                    os.posix_fadvise(descriptor, 0, 0, os.POSIX_FADV_WILLNEED)
+                finally:
+                    os.close(descriptor)
+            except OSError:
+                pass
+        return 0

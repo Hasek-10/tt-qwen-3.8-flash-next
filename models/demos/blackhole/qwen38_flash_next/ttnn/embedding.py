@@ -81,6 +81,7 @@ from models.demos.blackhole.qwen38_flash_next.ttnn.decode_matmul import (
     validate_decode_dram_workers,
     validate_dram_sharded_weight,
 )
+from models.demos.blackhole.qwen38_flash_next.ttnn.verification_ledger import VerificationLedger, path_signature
 from models.tt_transformers.tt.ccl import tt_all_reduce
 from ttnn import parallel_load
 
@@ -967,6 +968,15 @@ class Qwen38IOCache:
         self._background: dict[str, Future] = {}
         self._background_executor: ThreadPoolExecutor | None = None
         self._background_lock = threading.Lock()
+        # Trust between starts for artifacts unchanged since a recent full hash (ttnn/verification_ledger.py).
+        self._ledger = VerificationLedger(self.manifest_path)
+
+    def _ledger_trusts(self, name: str, digest: str, path: Path, size: int) -> bool:
+        signatures = self._ledger.trusted_signatures(name, {"artifact": (digest, path)})
+        return signatures is not None and signatures["artifact"][2] == size
+
+    def verification_summary(self) -> dict[str, Any]:
+        return self._ledger.summary()
 
     def start_background_verification(self, *, workers: int = IO_BACKGROUND_VERIFY_WORKERS) -> int:
         """Queue the SHA-256 of every artifact the manifest records, largest first; returns how many were queued.
@@ -988,9 +998,14 @@ class Qwen38IOCache:
             try:
                 path = (self.root / raw["relative_path"]).resolve()
                 size = int(raw["bytes"])
+                digest = str(raw["sha256"])
             except (KeyError, TypeError, ValueError, OSError):
                 continue
-            if path.parent == self.root and name not in self._background:
+            if (
+                path.parent == self.root
+                and name not in self._background
+                and not self._ledger_trusts(name, digest, path, size)
+            ):
                 queued.append((size, name, path))
         if not queued:
             return 0
@@ -1021,28 +1036,31 @@ class Qwen38IOCache:
         if executor is not None:
             executor.shutdown(wait=False, cancel_futures=True)
 
-    def _background_digest_matches(self, name: str, path: Path, artifact: "_IOArtifact") -> bool:
-        """Whether ``name``'s background digest vouches for ``path``: the manifest's digest and byte count, of the
-        file now at ``path``.  Any doubt (no result, an error, a changed file) returns False: the caller hashes."""
+    def _background_digest_matches(self, name: str, path: Path, artifact: "_IOArtifact"):
+        """The signature of the file ``name``'s background digest vouches for (the manifest's digest and byte count,
+        of the file now at ``path``), or None.  Any doubt (no result, an error, a changed file) returns None: the
+        caller hashes."""
 
         future = self._background.pop(name, None)
         if future is None:
-            return False
+            return None
         start = time.perf_counter()
         try:
             result = future.result()
         except Exception:  # noqa: BLE001 - the synchronous check below reports the artifact's own error
-            return False
+            return None
         finally:
             parallel_load.TIMELINE.add("io_verify_wait", time.perf_counter() - start)
         if result is None:
-            return False
+            return None
         digest, signature = result
         try:
             current = _file_signature(os.stat(path, follow_symlinks=False))
         except OSError:
-            return False
-        return current == signature and signature[2] == artifact.bytes and digest == artifact.sha256
+            return None
+        if current == signature and signature[2] == artifact.bytes and digest == artifact.sha256:
+            return signature
+        return None
 
     def _read_manifest(self) -> dict[str, Any] | None:
         if not self.manifest_path.exists():
@@ -1073,10 +1091,19 @@ class Qwen38IOCache:
         path = (self.root / artifact.relative_path).resolve()
         if path.parent != self.root or artifact.name != name:
             raise RuntimeError(f"model I/O cache artifact path/name is invalid for {name}")
-        if self._background_digest_matches(name, path, artifact):
+        if self._ledger_trusts(name, artifact.sha256, path, artifact.bytes):
+            self._ledger.note_trusted()
+            parallel_load.TIMELINE.add("io_verify_trusted", 0.0, artifact.bytes)
             return artifact
-        if not path.is_file() or path.stat().st_size != artifact.bytes or _sha256(path) != artifact.sha256:
-            raise RuntimeError(f"model I/O cache artifact failed size/hash verification: {path}")
+        signature = self._background_digest_matches(name, path, artifact)
+        if signature is None:
+            before = path_signature(path)
+            if not path.is_file() or path.stat().st_size != artifact.bytes or _sha256(path) != artifact.sha256:
+                raise RuntimeError(f"model I/O cache artifact failed size/hash verification: {path}")
+            signature = before if before is not None and before == path_signature(path) else None
+        if signature is not None:
+            self._ledger.record(name, {"artifact": (artifact.sha256, signature)})
+            self._ledger.flush()
         return artifact
 
     def _record(self, artifact: _IOArtifact) -> None:
