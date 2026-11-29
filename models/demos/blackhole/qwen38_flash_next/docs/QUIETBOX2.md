@@ -194,6 +194,13 @@ server exited non-zero, its run directory has no READY, and no stop was asked fo
 directory. `KillMode=mixed` sends systemd's SIGTERM to the wrapper alone, which forwards it once. Without
 `QWEN38_LAUNCHER_RESET_RETRY` the launcher execs the server as before (the timing harness relies on that).
 
+### Tokenizer check
+
+The server refuses a transformers release that rewrites the tokenizer backend: the loaded backend must serialize
+exactly as `tokenizer.json` parsed by `tokenizers` does. That reference parse is kept between starts as a digest under
+`QWEN38_TOKENIZER_CACHE_DIR` (default `~/.cache/qwen38`), keyed by the file's SHA-256 and the `tokenizers` build;
+a start whose backend matches it skips the parse (about 0.33 s), and anything else parses and compares as before.
+
 ## Known issues on the QuietBox 2
 
 - **A start right after `tt-smi -r` can fail at the mesh open** with `MMIO per-op timeout: 4B load took 220641 us`:

@@ -186,6 +186,53 @@ class Qwen38RenderedPrompt:
 TOKENIZER_COMPONENTS = ("normalizer", "pre_tokenizer", "post_processor", "decoder", "model", "added_tokens")
 
 
+# The refusal below compares the loaded backend's serialization with ``Tokenizer.from_file(tokenizer.json).to_str()``;
+# that reference parse is 0.33 s of the 0.74 s load (2026-11-29).  It depends only on the file's bytes and the tokenizers
+# build, so its SHA-256 is kept under QWEN38_TOKENIZER_CACHE_DIR (default ``$XDG_CACHE_HOME/qwen38`` or ``~/.cache/qwen38``)
+# keyed by the file's SHA-256, the tokenizers version and its binary module's path, size and mtime; a start whose
+# backend serializes to that digest skips the reference parse.  Anything else (no entry, another digest, an unreadable
+# cache) parses the reference and compares as before, then stores its digest when the two agree.
+TOKENIZER_CACHE_VARIABLE = "QWEN38_TOKENIZER_CACHE_DIR"
+
+
+def _tokenizer_reference_cache_path(tokenizer_file: Path) -> Path | None:
+    try:
+        import tokenizers
+
+        binary = Path(tokenizers.tokenizers.__file__)
+        status = binary.stat()
+        key = hashlib.sha256(
+            "\0".join(
+                (
+                    "qwen38-tokenizer-reference/v1",
+                    _sha256(tokenizer_file),
+                    tokenizers.__version__,
+                    str(binary.resolve()),
+                    str(status.st_size),
+                    str(status.st_mtime_ns),
+                )
+            ).encode()
+        ).hexdigest()
+        root = os.environ.get(TOKENIZER_CACHE_VARIABLE) or os.path.join(
+            os.environ.get("XDG_CACHE_HOME") or os.path.join(os.path.expanduser("~"), ".cache"), "qwen38"
+        )
+        return Path(root) / f"tokenizer-reference-{key}.sha256"
+    except Exception:  # noqa: BLE001 - no cache: the reference is parsed
+        return None
+
+
+def _store_tokenizer_reference(path: Path | None, digest: str) -> None:
+    if path is None:
+        return
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        staged = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+        staged.write_text(digest + "\n", encoding="utf-8")
+        os.replace(staged, path)
+    except OSError:
+        pass
+
+
 def load_checkpoint_tokenizer(checkpoint_root: str | os.PathLike[str]) -> Any:
     """The checkpoint's ``tokenizer.json`` as the served tokenizer, whatever transformers release is installed.
 
@@ -212,7 +259,6 @@ def load_checkpoint_tokenizer(checkpoint_root: str | os.PathLike[str]) -> Any:
     from tokenizers import Tokenizer
     from transformers import PreTrainedTokenizerFast
 
-    reference = Tokenizer.from_file(str(tokenizer_file)).to_str()
     tokenizer = PreTrainedTokenizerFast(
         tokenizer_file=str(tokenizer_file),
         chat_template=template_file.read_text(encoding="utf-8"),
@@ -227,6 +273,15 @@ def load_checkpoint_tokenizer(checkpoint_root: str | os.PathLike[str]) -> Any:
         split_special_tokens=bool(config.get("split_special_tokens", False)),
     )
     built = tokenizer.backend_tokenizer.to_str()
+    built_digest = hashlib.sha256(built.encode("utf-8")).hexdigest()
+    cache_path = _tokenizer_reference_cache_path(tokenizer_file)
+    try:
+        cached = None if cache_path is None else cache_path.read_text(encoding="utf-8").strip()
+    except OSError:
+        cached = None
+    if cached == built_digest:
+        return tokenizer
+    reference = Tokenizer.from_file(str(tokenizer_file)).to_str()
     if built != reference:
         built_parts, file_parts = json.loads(built), json.loads(reference)
         differing = [name for name in TOKENIZER_COMPONENTS if built_parts.get(name) != file_parts.get(name)]
@@ -234,6 +289,7 @@ def load_checkpoint_tokenizer(checkpoint_root: str | os.PathLike[str]) -> Any:
             f"the loaded tokenizer is not {tokenizer_file}: {', '.join(differing) or 'its serialized form'} "
             f"differ(s) from the file (transformers {transformers.__version__} rewrote the backend); refusing to serve"
         )
+    _store_tokenizer_reference(cache_path, built_digest)
     return tokenizer
 
 
