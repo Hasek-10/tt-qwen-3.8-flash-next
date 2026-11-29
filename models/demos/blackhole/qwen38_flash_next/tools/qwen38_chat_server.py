@@ -3533,6 +3533,7 @@ def main() -> int:
                 "mtp": report["chain"]["mtp"],
                 "mtp_drafts_admitted": list(mtp_drafts_admitted),
                 "dense_cache": report["chain"]["dense_cache"],
+                "verification": report["chain"].get("verification"),
                 "vision": summary["vision"],
                 "lanes": {**lanes_session.summary(), "queue_limit": args.queue_limit},
                 "system_fingerprint": summary["system_fingerprint"],
