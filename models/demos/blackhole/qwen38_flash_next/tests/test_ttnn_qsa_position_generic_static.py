@@ -19,8 +19,8 @@ from pathlib import Path
 
 import pytest
 import torch
-import ttnn
 
+import ttnn
 from models.demos.blackhole.qwen38_flash_next.ttnn import qsa as qsa_module
 from models.demos.blackhole.qwen38_flash_next.ttnn.qsa import (
     ALL_ONES_U32,
@@ -533,15 +533,17 @@ def test_generic_body_has_no_host_ints_and_a_fixed_op_sequence() -> None:
 
 def test_generic_state_is_fixed_address_with_tile_staging_and_in_place_reset() -> None:
     allocate = inspect.getsource(Qwen38TTNNQSA.allocate_generic_state)
-    assert (
-        "kv_staging=self._allocate_pair_grouped((1, 1, CACHE_WRITE_ROWS, 2 * HEAD_DIM), layout=ttnn.TILE_LAYOUT)"
-        in allocate
-    )
-    assert "raw_key_ring=self._allocate_replicated_tile_zeros((1, 1, CACHE_WRITE_ROWS, INDEX_HEAD_DIM))" in allocate
-    assert (
-        "layout=ttnn.ROW_MAJOR_LAYOUT"
-        in allocate.split("packed_kv_cache=", 1)[1].split("compressed_index_cache=", 1)[0]
-    )
+    # The same tensors on both allocation paths: host zeros uploaded (the default) or zeroed on the device
+    # (device_zeros=True, the chain's path; QWEN38_STATE_LEGACY_ZEROS=1 restores the host path there).
+    assert "kv_staging=pair_grouped((1, 1, CACHE_WRITE_ROWS, 2 * HEAD_DIM), ttnn.TILE_LAYOUT)" in allocate
+    assert "raw_key_ring=tile_zeros((1, 1, CACHE_WRITE_ROWS, INDEX_HEAD_DIM))" in allocate
+    assert "ttnn.ROW_MAJOR_LAYOUT" in allocate.split("packed_kv_cache=", 1)[1].split("compressed_index_cache=", 1)[0]
+    device_path, host_path = allocate.split("if device_zeros:", 1)[1].split("else:", 1)
+    host_path = host_path.split("epoch =", 1)[0]
+    assert "tile_zeros = self._allocate_replicated_tile_zeros" in host_path
+    assert "self._allocate_pair_grouped(shape, layout=layout)" in host_path
+    assert "self._allocate_device_zeros(shape, layout=ttnn.TILE_LAYOUT)" in device_path
+    assert "_allocate_device_zeros(" in device_path.split("pair_grouped =", 1)[1] and "shard_dim=1" in device_path
     # One tile past the resident blocks: the indexer's fixed query window, never written (block_index < allocated).
     compressed = "(1, 1, self.allocated_compressed_blocks + ttnn.TILE_SIZE, INDEX_HEAD_DIM)"
     assert compressed in allocate.split("compressed_index_cache=", 1)[1].split("kv_staging=", 1)[0]

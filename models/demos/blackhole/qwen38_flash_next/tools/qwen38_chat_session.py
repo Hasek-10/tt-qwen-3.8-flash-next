@@ -63,6 +63,7 @@ test drives the session with a scripted chain.
 
 from __future__ import annotations
 
+import contextlib
 import itertools
 import json
 import time
@@ -104,6 +105,7 @@ from models.demos.blackhole.qwen38_flash_next.tools.qwen38_prefill_driver import
 from models.demos.blackhole.qwen38_flash_next.ttnn import fused as fused_module
 from models.demos.blackhole.qwen38_flash_next.ttnn import gdn as gdn_module
 from models.demos.blackhole.qwen38_flash_next.ttnn import mtp_v2
+from models.demos.blackhole.qwen38_flash_next.ttnn import qsa as qsa_module
 from models.demos.blackhole.qwen38_flash_next.ttnn.bf4 import (
     BF4_TILE_BYTES,
     BLACKHOLE_RING_SIZES,
@@ -128,7 +130,11 @@ from models.demos.blackhole.qwen38_flash_next.ttnn.contracts import (
 from models.demos.blackhole.qwen38_flash_next.ttnn.embedding import ZERO_EMBEDDING_TOKEN
 from models.demos.blackhole.qwen38_flash_next.ttnn.fused import gdn_rows_scan as gdn_rows_scan_module
 from models.demos.blackhole.qwen38_flash_next.ttnn.fused import mtp_accept as mtp_accept_module
-from models.demos.blackhole.qwen38_flash_next.ttnn.model import GENERIC_HEAD_LAYERS, Qwen38TTNNGenericTraceKey
+from models.demos.blackhole.qwen38_flash_next.ttnn.model import (
+    GENERIC_HEAD_LAYERS,
+    Qwen38TTNNGenericTraceKey,
+    warm_layer_mode,
+)
 
 # The device position P must stay below allocated_context (RoPE table lookup, KV write); the consumed EOS step and a
 # little slack are the headroom.  CONTEXT_LIMIT is the default (32k) build's; a session derives its own from the
@@ -2857,7 +2863,9 @@ class Qwen38TracedChain:
                     f"expected {MTP_EXPECTED_CACHE_LOADS}"
                 )
             marker("after-chat-mtp-build")
-        state = model.allocate_generic_state()
+        # The QSA caches zeroed on the device (QWEN38_STATE_LEGACY_ZEROS=1: the uploaded host zeros, as before).
+        state = model.allocate_generic_state(device_zeros=not qsa_module.legacy_state_zeros())
+        marker("after-chat-generic-state")
         chunk_state = None
         long_chunk_state = None
         if chunked_prefill:
@@ -2875,6 +2883,7 @@ class Qwen38TracedChain:
         for rows in tail_slab_rows:
             tail_slab_states.append(model.allocate_chunk_state(state, rows=rows, base=chunk_state))
             model.reset_chunk_state_inplace(state, tail_slab_states[-1])
+        marker("after-chat-chunk-states")
         # The MTP states sit beside the generic and chunk states, before any capture: every trace bakes their
         # addresses in (the verify / draft states, the TAIL step inputs, the chunk extension).  The split verify's
         # candidates epilogue rebases by the sampling chain's constants, so with the switch on the extension is
@@ -2925,6 +2934,7 @@ class Qwen38TracedChain:
                 )
             synchronize()
             mtp_dram_bytes_per_bank["states"] = dram_allocated_per_bank() - allocated_before_mtp_states
+            marker("after-chat-mtp-states")
         # The device acceptance is the sampling extension's (built from QWEN38_MTP_DEVICE_ACCEPT at its construction,
         # tools/qwen38_mtp_device_accept.py): its constants are the accept program's (the sampler tail's, rows = k + 1);
         # the switch the caller resolved and the extension's build must agree, one switch name.
@@ -3019,10 +3029,12 @@ class Qwen38TracedChain:
             state,
             extra_layers=() if chain_mtp is None else ((chain_mtp.alignment.layer, chain_mtp.alignment.generic_state),),
         )
+        marker("after-chat-snapshot-allocation")
         token_row_io = model.model_io.embedding.upload_token_row(SEED_TOKEN_ID)
         prepared = model.prepare_generic_decode_inputs(SEED_TOKEN_ID, state, device_token=token_row_io)
         ple_row_mapper = ttnn.ShardTensor2dMesh(mesh, mesh_shape=MESH_SHAPE, dims=(None, 3))
         synchronize()
+        marker("after-chat-decode-inputs")
         chain = cls(
             construction=construction,
             built_target=built_target,
@@ -3121,13 +3133,40 @@ class Qwen38TracedChain:
         # compiles here.  Kept gates (actual vs expected): position counter,
         # resident PLE lookup vs the host oracle, device greedy resolve vs CPU,
         # the candidate row vs torch.topk of the full gather.
+        # Repeated eager passes of a form run a subset of the backbone (model.warm_layer_indices: one layer of each
+        # role and type, 0 1 2 3 47): identical layers share program keys, so a repeat through all 48 layers compiles
+        # nothing the subset does not (2026-11-29: a full chat warm pass added layer programs at position 0 only, in
+        # layers 0, 1 and 3).  The FIRST pass of every form still runs all 48 layers: layers carry lazy per-form host
+        # setup (a fused body resolved and its constants uploaded on its first call per layer) that must happen
+        # before the captures, where host I/O is forbidden.  So: chat warm position 0 whole and positions 1-3 the
+        # subset; each MTP chain's first round of each form whole and the later rounds the subset; the chunk forms
+        # (one pass each) whole.  Every capture records the whole body (the model and mtp_v2 refuse a capture inside a
+        # subset) under the miss and host-I/O guards, so anything a subset left out fails the start at its capture.
+        # The subset keeps the state consistent: the four positions return every GDN ring phase to 0, run or skipped,
+        # and each MTP round re-seats the phases at its verify entry and exit.  The warm gates (position counter,
+        # PLE lookup vs the host oracle, device greedy resolve vs the CPU, candidate rows vs torch.topk, the device
+        # acceptance statistics vs the host reference) compare device ops with host references on the same inputs
+        # and still run on every pass; the 48-layer model's correctness is the acceptance replays'.
+        # QWEN38_WARM_LAYERS=full runs every pass whole.
+        warm_mode = warm_layer_mode()
+        warm_indices = model.warm_layer_indices()
+
+        def warm_layers():
+            return model.warm_layer_subset(warm_indices) if warm_mode == "subset" else contextlib.nullcontext()
+
+        marker(
+            f"chat-warm-layers-{warm_mode}" + ("-" + "-".join(map(str, warm_indices)) if warm_mode == "subset" else "")
+        )
         marker("before-chat-warm-pass")
         ple_context: tuple[int, int] | None = None
         warm_tokens = [resident_decode.SEQUENTIAL_TRACE_WARM_EMBEDDING_TOKEN_IDS[p % TP_SIZE] for p in range(TP_SIZE)]
         for position in range(resident_decode.SINGLE_TRACE_WARM_POSITIONS):
             # The MTP row takes the next warm token as a prompt token would, the argmax at the last position.
             mtp_next = warm_tokens[position + 1] if position + 1 < len(warm_tokens) else None
-            resolved, ple_context = warm_step(position, warm_tokens[position % TP_SIZE], ple_context, mtp_next=mtp_next)
+            with warm_layers() if position > 0 else contextlib.nullcontext():
+                resolved, ple_context = warm_step(
+                    position, warm_tokens[position % TP_SIZE], ple_context, mtp_next=mtp_next
+                )
         synchronize()
         marker("after-chat-warm-pass")
         if warm_hook is not None:
@@ -3161,87 +3200,96 @@ class Qwen38TracedChain:
                     ("fused",) if not target.sampled else ("split", "sampled") if target.device_accept else ("split",)
                 )
                 rounds = [(residue, warm_form) for residue in range(RESIDUE_CLASSES) for warm_form in warm_forms]
+                warmed_forms: set[str] = set()
                 for index, (residue, warm_form) in enumerate(rounds):
-                    # 1-row steps to this round's residue class (the seed's programs at every P mod 4; the first chain
-                    # starts aligned, a later chain wherever the previous one's rounds left P)
-                    while warm_fed % RESIDUE_CLASSES != residue:
-                        resolved, ple_context = warm_step(warm_fed, resolved, ple_context, mtp_next=None)
-                        warm_fed += 1
-                    position = state.position.read()
-                    if position != warm_fed or position % RESIDUE_CLASSES != residue:
-                        raise Qwen38ChatChainError(
-                            f"MTP warm round {residue} ({warm_form}) at position {position}, fed {warm_fed}"
-                        )
-                    mtp_v2.enter_verify_mode(model, state, target.verify, position=position, ple_context=ple_context)
-                    warm_tokens_pass = [resolved] + [MTP_BOOTSTRAP_DRAFT_TOKEN] * target.drafts
-                    mtp_v2.write_verify_inputs(model, target.verify, warm_tokens_pass)
-                    head = None
-                    if warm_form == "fused":
-                        output = mtp_v2.forward_verify(model, target.verify, state, catch_up=False)
-                    elif warm_form == "sampled":
-                        # The device-decided form, the capture's eager sequence under the extension's warm policy and
-                        # k + 1 distinct uniforms; the program's statistics row must equal the host reference on the rows
-                        # the head landed, bitwise (the fusion gate's check, here in the warm).
-                        accept_constants.write_policy(sampling_step.WARM_POLICY)
-                        warm_uniforms = list(MTP_WARM_ACCEPT_UNIFORMS[: target.drafts + 1])
-                        accept_constants.write_uniforms(warm_uniforms)
-                        output = mtp_v2.forward_verify_sampled(
-                            model, target.verify, state, accept_constants, catch_up=False
-                        )
-                        synchronize()
-                        reference = mtp_accept_module.accept_reference(
-                            mtp_v2.read_candidate_rows(target.verify),
-                            warm_tokens_pass[1:],
-                            sampling_step.WARM_POLICY,
-                            warm_uniforms,
-                            sentinel=ZERO_EMBEDDING_TOKEN,
-                        )
-                        statistics = mtp_v2.read_accept_statistics(target.verify)
-                        expected = reference.statistics_row()
-                        actual = torch.tensor(statistics.row, dtype=torch.float32)
-                        if not torch.equal(actual.view(torch.int32), expected.view(torch.int32)):
+                    # Each form's first round runs the whole body (its lazy per-layer setup and its programs), the
+                    # later rounds of that form the warm subset: entering and leaving verify mode re-seat every GDN
+                    # layer's ring phase at the position's residue, run or skipped.
+                    whole = warm_form not in warmed_forms
+                    warmed_forms.add(warm_form)
+                    with contextlib.nullcontext() if whole else warm_layers():
+                        # 1-row steps to this round's residue class (the seed's programs at every P mod 4; the first chain
+                        # starts aligned, a later chain wherever the previous one's rounds left P)
+                        while warm_fed % RESIDUE_CLASSES != residue:
+                            resolved, ple_context = warm_step(warm_fed, resolved, ple_context, mtp_next=None)
+                            warm_fed += 1
+                        position = state.position.read()
+                        if position != warm_fed or position % RESIDUE_CLASSES != residue:
                             raise Qwen38ChatChainError(
-                                f"MTP warm round {residue} device acceptance statistics {list(statistics.row)} vs the "
-                                f"host reference {expected.tolist()}"
+                                f"MTP warm round {residue} ({warm_form}) at position {position}, fed {warm_fed}"
                             )
-                    else:
-                        # The split form: the head, its row, the greedy decision checked against the device lanes, the rows
-                        # candidates against torch.topk of the eager rows gather (the fallback's program), the tail.
-                        head = mtp_v2.forward_verify_head(model, target.verify, state, catch_up=False)
+                        mtp_v2.enter_verify_mode(
+                            model, state, target.verify, position=position, ple_context=ple_context
+                        )
+                        warm_tokens_pass = [resolved] + [MTP_BOOTSTRAP_DRAFT_TOKEN] * target.drafts
+                        mtp_v2.write_verify_inputs(model, target.verify, warm_tokens_pass)
+                        head = None
+                        if warm_form == "fused":
+                            output = mtp_v2.forward_verify(model, target.verify, state, catch_up=False)
+                        elif warm_form == "sampled":
+                            # The device-decided form, the capture's eager sequence under the extension's warm policy and
+                            # k + 1 distinct uniforms; the program's statistics row must equal the host reference on the rows
+                            # the head landed, bitwise (the fusion gate's check, here in the warm).
+                            accept_constants.write_policy(sampling_step.WARM_POLICY)
+                            warm_uniforms = list(MTP_WARM_ACCEPT_UNIFORMS[: target.drafts + 1])
+                            accept_constants.write_uniforms(warm_uniforms)
+                            output = mtp_v2.forward_verify_sampled(
+                                model, target.verify, state, accept_constants, catch_up=False
+                            )
+                            synchronize()
+                            reference = mtp_accept_module.accept_reference(
+                                mtp_v2.read_candidate_rows(target.verify),
+                                warm_tokens_pass[1:],
+                                sampling_step.WARM_POLICY,
+                                warm_uniforms,
+                                sentinel=ZERO_EMBEDDING_TOKEN,
+                            )
+                            statistics = mtp_v2.read_accept_statistics(target.verify)
+                            expected = reference.statistics_row()
+                            actual = torch.tensor(statistics.row, dtype=torch.float32)
+                            if not torch.equal(actual.view(torch.int32), expected.view(torch.int32)):
+                                raise Qwen38ChatChainError(
+                                    f"MTP warm round {residue} device acceptance statistics {list(statistics.row)} vs the "
+                                    f"host reference {expected.tolist()}"
+                                )
+                        else:
+                            # The split form: the head, its row, the greedy decision checked against the device lanes, the rows
+                            # candidates against torch.topk of the eager rows gather (the fallback's program), the tail.
+                            head = mtp_v2.forward_verify_head(model, target.verify, state, catch_up=False)
+                            synchronize()
+                            head_readback = mtp_v2.read_verify_head(head, rows=target.verify.rows)
+                            chain.sampling.warm_rows(
+                                head.logits, head_readback.candidate_rows, label=f"MTP warm round {residue} verify rows"
+                            )
+                            mtp_v2.write_verify_decision(
+                                model, target.verify, mtp_v2.decide_greedy(warm_tokens_pass, head_readback)
+                            )
+                            output = mtp_v2.forward_verify_tail(model, target.verify, state, head, catch_up=False)
+                        mtp_v2.forward_draft(model, target.verify, target.draft, state, output)
                         synchronize()
-                        head_readback = mtp_v2.read_verify_head(head, rows=target.verify.rows)
-                        chain.sampling.warm_rows(
-                            head.logits, head_readback.candidate_rows, label=f"MTP warm round {residue} verify rows"
+                        if head is not None:
+                            head.release_tensors()
+                        # The pass row: the verify's accept row and the draft's token chain (checked to start at its t', d_1').
+                        readback, _ = mtp_v2.read_pass_row(target.verify, target.draft)
+                        mtp_v2.commit_verify_host(target.verify, readback.accepted)
+                        output.release_tensors()
+                        if state.position.read() != position + readback.accepted + 1:
+                            raise Qwen38ChatChainError(
+                                f"MTP warm verify pass left P = {state.position.read()}, expected "
+                                f"{position + readback.accepted + 1}"
+                            )
+                        # The settle form: every committed row this round, the next token unconsumed in the row.
+                        committed_rows = readback.accepted + 1
+                        ple_context = mtp_v2.leave_verify_mode(
+                            model,
+                            state,
+                            target.verify,
+                            position=position + committed_rows,
+                            committed_rows=committed_rows,
+                            commit=lambda: mtp_v2.forward_commit(model, target.verify, state),
                         )
-                        mtp_v2.write_verify_decision(
-                            model, target.verify, mtp_v2.decide_greedy(warm_tokens_pass, head_readback)
-                        )
-                        output = mtp_v2.forward_verify_tail(model, target.verify, state, head, catch_up=False)
-                    mtp_v2.forward_draft(model, target.verify, target.draft, state, output)
-                    synchronize()
-                    if head is not None:
-                        head.release_tensors()
-                    # The pass row: the verify's accept row and the draft's token chain (checked to start at its t', d_1').
-                    readback, _ = mtp_v2.read_pass_row(target.verify, target.draft)
-                    mtp_v2.commit_verify_host(target.verify, readback.accepted)
-                    output.release_tensors()
-                    if state.position.read() != position + readback.accepted + 1:
-                        raise Qwen38ChatChainError(
-                            f"MTP warm verify pass left P = {state.position.read()}, expected "
-                            f"{position + readback.accepted + 1}"
-                        )
-                    # The settle form: every committed row this round, the next token unconsumed in the row.
-                    committed_rows = readback.accepted + 1
-                    ple_context = mtp_v2.leave_verify_mode(
-                        model,
-                        state,
-                        target.verify,
-                        position=position + committed_rows,
-                        committed_rows=committed_rows,
-                        commit=lambda: mtp_v2.forward_commit(model, target.verify, state),
-                    )
-                    warm_fed += committed_rows
-                    resolved = readback.argmaxes[readback.accepted]
+                        warm_fed += committed_rows
+                        resolved = readback.argmaxes[readback.accepted]
 
             for target in [chain_mtp] + [
                 mtp_chains[count] for count in sorted(mtp_chains) if count != chain_mtp.drafts
@@ -3698,9 +3746,11 @@ class Qwen38TracedChain:
             raise Qwen38ChatChainError(
                 f"program cache {after_capture} entries after capture vs {chain.program_cache_entries} before"
             )
-        for trace_id in chain.trace_ids():
-            UnsafeAllocationTracker(mesh).verify_before_replay(trace_id)
+        marker("after-chat-capture-checks")
+        resident_decode.verify_traces_before_replay(UnsafeAllocationTracker(mesh), chain.trace_ids())
+        marker("after-chat-trace-verify")
         chain.reset_and_seed(SEED_TOKEN_ID)
+        marker("after-chat-reset-and-seed")
         chain.open_seconds = (clock_ns() - started_ns) / 1e9
         return chain
 

@@ -66,6 +66,7 @@ from models.demos.blackhole.qwen38_flash_next.tools import qwen38_reference_corp
 from models.demos.blackhole.qwen38_flash_next.tools import qwen38_sampling_step as sampling_step
 from models.demos.blackhole.qwen38_flash_next.tools import qwen38_vision_inputs as vision_inputs
 from models.demos.blackhole.qwen38_flash_next.tools import resident_decode, runtime_admission
+from models.demos.blackhole.qwen38_flash_next.tools import warmup_profile as warmup_profile_module
 from models.demos.blackhole.qwen38_flash_next.tools.checkpoint_budget import vision_resident_layout
 from models.demos.blackhole.qwen38_flash_next.tools.evidence_records import (
     append_marker,
@@ -192,6 +193,27 @@ PROFILER_VARIABLES = ("TT_METAL_DEVICE_PROFILER", "TT_METAL_PROFILER_CPP_POST_PR
 
 class Qwen38ChatServerStop(RuntimeError):
     """SIGTERM or SIGINT: the launcher's timeout or the user; a clean shutdown."""
+
+
+def _dense_cache_record(builder) -> dict | None:
+    """What the dense caches were keyed by (None for a builder without one, e.g. a test double)."""
+
+    identity = getattr(builder, "dense_cache", None)
+    if identity is None:
+        return None
+    return {**identity.summary(), "key": getattr(builder, "dense_cache_key", None)}
+
+
+def _verification_record(builder) -> dict | None:
+    """How the BF4 and model I/O artifacts were verified this start (ttnn/verification_ledger.py: the mode and how many
+    were trusted from the ledger or hashed); None for a builder without those caches, e.g. a test double."""
+
+    record = {}
+    for name, attribute in (("bf4", "bf4_cache"), ("model_io", "io_cache")):
+        summary = getattr(getattr(builder, attribute, None), "verification_summary", None)
+        if callable(summary):
+            record[name] = summary()
+    return record or None
 
 
 def _handle_stop_signal(signum: int, _frame: Any) -> None:
@@ -2751,9 +2773,13 @@ def main() -> int:
         except (ValueError, hardware_profiles.HardwareProfileError) as error:
             raise SystemExit(f"--device-nodes {args.device_nodes!r}: {error}") from error
 
+    warmup_profile = warmup_profile_module.from_environment(os.environ)  # None unless QWEN38_WARMUP_PROFILE
+
     def marker(phase: str) -> None:
         append_marker(args.phase_log, phase)
         _log("phase", phase=phase)
+        if warmup_profile is not None:
+            warmup_profile.marker(phase)
 
     for name, expected in (
         ("TT_VISIBLE_DEVICES", hardware_profile.visible_devices),
@@ -3105,11 +3131,13 @@ def main() -> int:
             warm_hook=warm_hook,
             tail_slab_rows=args.prefill_tail_slabs,
         )
+        marker("chat-chain-opened")
         if chain.allocated_context != resident_context.allocated_context:
             raise Qwen38ChatChainError(
                 f"chain allocated context {chain.allocated_context} vs requested {resident_context.allocated_context}"
             )
         session = Qwen38ChatSession(chain, template, prefill_mode=args.prefill_mode)
+        marker("chat-session-made")
         if server is not None:
             server.vision = vision_state["residency"]
             if lanes_session is not None:
@@ -3172,6 +3200,9 @@ def main() -> int:
             "dram_workers_fallback": chain.construction.builder.decode_dram_workers_fallback,
             "dram_workers_placement": chain.construction.builder.decode_dram_workers_placement,
             "dense_weight_dtype": chain.construction.builder.dense_weight_plan.describe(),
+            # the dense component / model-I/O cache identity (ttnn/dense_cache.py): content revision, root key, digests
+            "dense_cache": _dense_cache_record(chain.construction.builder),
+            "verification": _verification_record(chain.construction.builder),
             "mtp": (
                 None
                 if chain.mtp is None
@@ -3191,11 +3222,13 @@ def main() -> int:
         }
         # The allocator after every capture (the traces bake their addresses in; nothing is allocated after this
         # point on the serving path): the build's per-device headroom, in the report, READY and /health.
+        marker("before-dram-after-captures")
         ttnn.synchronize_device(mesh)
         report["chain"]["dram_after_captures"] = hardware_profiles.symmetric_mesh_dram_memory(
             mesh, hardware_profile.route
         )
         _log("dram_after_captures", allocated_context=chain.allocated_context, **report["chain"]["dram_after_captures"])
+        marker("after-dram-after-captures")
         if records:
             marker("before-chat-acceptance-replay")
             report["acceptance"] = replay_acceptance(
@@ -3355,6 +3388,8 @@ def main() -> int:
                 "dram_workers_fallback": report["chain"]["dram_workers_fallback"],
                 "dram_workers_placement": report["chain"].get("dram_workers_placement"),
                 "dense_weight_dtype": report["chain"]["dense_weight_dtype"],
+                "dense_cache": report["chain"]["dense_cache"],
+                "verification": report["chain"].get("verification"),
                 "route": list(hardware_profile.route),
                 "route_derivation": route_derivation["route_derivation"],
                 "mode": summary["mode"],

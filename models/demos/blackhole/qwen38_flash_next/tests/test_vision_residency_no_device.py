@@ -213,10 +213,12 @@ class _FakeTower:
 
     instances: list["_FakeTower"] = []
 
-    def __init__(self, mesh_device, state_dict, config):
+    def __init__(self, mesh_device, state_dict, config, *, weight_cache_dir=None):
+        self.weight_cache_dir = weight_cache_dir
         self.loaded = False
         self.freed = False
         self.prewarmed: list[int] = []
+        self.prewarmed_blocks: list[int | None] = []
         self.images: list[tuple[int, int]] = []
         _FakeTower.instances.append(self)
 
@@ -227,9 +229,10 @@ class _FakeTower:
     def free(self):
         self.freed = True
 
-    def prewarm_rows(self, rows):
+    def prewarm_rows(self, rows, *, blocks=None):
         assert self.loaded
         self.prewarmed.append(rows)
+        self.prewarmed_blocks.append(blocks)
         return {"total_s": 0.0}
 
     def run_image(self, pixel_patches, grid_thw, *, rows, **kwargs):
@@ -245,6 +248,8 @@ def _residency(monkeypatch, live, **kwargs):
 
     monkeypatch.setattr(vision_module, "VisionTower", _FakeTower)
     _FakeTower.instances.clear()
+    if "prewarm_mode" not in kwargs:
+        monkeypatch.delenv(residency.VISION_PREWARM_VARIABLE, raising=False)
     mesh = SimpleNamespace(shape=(1, 4))
     return residency.Qwen38VisionResidency(mesh_device=mesh, state_dict={}, dram_view=lambda: dict(live), **kwargs)
 
@@ -297,6 +302,360 @@ def test_warm_hook_leaves_the_process_text_only_on_a_shortfall_with_the_reason(m
     assert residency.shortfall_reason({"fits": True}) is None
 
 
+def test_prewarm_mode_reads_the_variable_and_refuses_unknown_values() -> None:
+    variable = residency.VISION_PREWARM_VARIABLE
+    assert variable == "QWEN38_VISION_PREWARM" and residency.VISION_PREWARM_DEFAULT_MODE == "block"
+    assert residency.vision_prewarm_mode({}) == "block"
+    assert residency.vision_prewarm_mode({variable: ""}) == "block"
+    assert residency.vision_prewarm_mode({variable: "block"}) == "block"
+    assert residency.vision_prewarm_mode({variable: "full"}) == "full"
+    for bad in ("Full", "fast", "1", " block"):
+        with pytest.raises(ValueError, match=variable):
+            residency.vision_prewarm_mode({variable: bad})
+    assert residency.prewarm_blocks("block", 27) == 1 and residency.prewarm_blocks("full", 27) == 27
+    with pytest.raises(ValueError, match="prewarm mode"):
+        residency.prewarm_blocks("fast", 27)
+
+
+def test_warm_hook_prewarms_one_block_by_default_and_the_whole_tower_under_full(monkeypatch) -> None:
+    pytest.importorskip("ttnn")
+    from models.demos.blackhole.qwen38_flash_next.vision_reference import VisionTowerConfig
+
+    depth = VisionTowerConfig().depth
+    buckets = list(residency.VISION_ROW_BUCKETS)
+    r = _residency(monkeypatch, LINE_32K_BEFORE_TOWER)
+    assert r.prewarm_mode == "block" and r.prewarm_blocks == 1
+    r.vision_warm_hook(chain=None)
+    tower = _FakeTower.instances[-1]
+    assert tower.prewarmed == buckets and tower.prewarmed_blocks == [1] * len(buckets)
+    assert [row["blocks"] for row in r.prewarm_records] == [1] * len(buckets)
+    summary = r.vision_summary()
+    assert summary["prewarm_mode"] == "block" and summary["prewarm_blocks"] == 1
+    # the variable decides at construction; "full" is the A/B reference of every block
+    monkeypatch.setenv(residency.VISION_PREWARM_VARIABLE, "full")
+    full = residency.Qwen38VisionResidency(
+        mesh_device=SimpleNamespace(shape=(1, 4)), state_dict={}, dram_view=lambda: dict(LINE_32K_BEFORE_TOWER)
+    )
+    full.vision_warm_hook(chain=None)
+    assert full.prewarm_mode == "full" and _FakeTower.instances[-1].prewarmed_blocks == [depth] * len(buckets)
+    assert full.vision_summary()["prewarm_blocks"] == depth
+    # an unknown value refuses the residency before any device act
+    monkeypatch.setenv(residency.VISION_PREWARM_VARIABLE, "fast")
+    count = len(_FakeTower.instances)
+    with pytest.raises(ValueError, match="QWEN38_VISION_PREWARM"):
+        residency.Qwen38VisionResidency(
+            mesh_device=SimpleNamespace(shape=(1, 4)), state_dict={}, dram_view=lambda: dict(LINE_32K_BEFORE_TOWER)
+        )
+    assert len(_FakeTower.instances) == count
+    # an explicit mode wins over the variable
+    explicit = _residency(monkeypatch, LINE_32K_BEFORE_TOWER, prewarm_mode="full")
+    assert explicit.prewarm_blocks == depth
+    # a served image is never cut short
+    with pytest.raises(ValueError, match="whole tower"):
+        r.run_image_in_bucket(SimpleNamespace(shape=(960, 1536)), None, blocks=1)
+
+
+def test_prewarm_records_the_program_cache_entries_before_and_after_each_bucket(monkeypatch) -> None:
+    pytest.importorskip("ttnn")
+    import models.demos.blackhole.qwen38_flash_next.ttnn.vision as vision_module
+
+    entries = {"count": 1000}
+
+    class _CountingTower(_FakeTower):
+        def prewarm_rows(self, rows, *, blocks=None):
+            entries["count"] += rows // 512  # a stand-in for the programs a bucket adds
+            return super().prewarm_rows(rows, blocks=blocks)
+
+    monkeypatch.setattr(vision_module, "VisionTower", _CountingTower)
+    monkeypatch.delenv(residency.VISION_PREWARM_VARIABLE, raising=False)
+    mesh = SimpleNamespace(shape=(1, 4), num_program_cache_entries=lambda: entries["count"])
+    r = residency.Qwen38VisionResidency(mesh_device=mesh, state_dict={}, dram_view=lambda: dict(LINE_32K_BEFORE_TOWER))
+    r.vision_warm_hook(chain=None)
+    expected = [1000]
+    for rows in residency.VISION_ROW_BUCKETS:
+        expected.append(expected[-1] + rows // 512)
+    assert r.vision_summary()["prewarm_program_cache_entries"] == expected
+    assert [row["program_cache_entries"] for row in r.prewarm_records] == expected[1:]
+    # a mesh without the count records None (the fakes above)
+    plain = _residency(monkeypatch, LINE_32K_BEFORE_TOWER)
+    plain.vision_warm_hook(chain=None)
+    assert plain.vision_summary()["prewarm_program_cache_entries"] is None
+    assert {row["program_cache_entries"] for row in plain.prewarm_records} == {None}
+
+
+def _vision_module(monkeypatch):
+    pytest.importorskip("ttnn")
+    import models.demos.blackhole.qwen38_flash_next.ttnn.vision as vision_module
+
+    released: list[object] = []
+    monkeypatch.setattr(vision_module.ttnn, "deallocate", released.append)
+    monkeypatch.setattr(vision_module.ttnn, "synchronize_device", lambda mesh: None)
+    return vision_module, released
+
+
+def test_tower_prewarm_runs_both_window_forms_through_the_requested_blocks(monkeypatch) -> None:
+    vision_module, released = _vision_module(monkeypatch)
+    from models.demos.blackhole.qwen38_flash_next.vision_reference import VisionTowerConfig
+
+    calls: list[tuple[int, list[int], int, int | None]] = []
+
+    def run_image(pixel_patches, grid_thw, *, rows, blocks=None):
+        calls.append((int(pixel_patches.shape[0]), grid_thw.tolist()[0], rows, blocks))
+        return SimpleNamespace(features=f"features{len(calls)}", timing={"total_s": 1.5, "device_s": 1.0})
+
+    monkeypatch.setenv(vision_module.VISION_PREWARM_INPUTS_VARIABLE, "host")
+    fake = SimpleNamespace(
+        config=VisionTowerConfig(),
+        run_image=run_image,
+        prewarm_inputs_report=vision_module.empty_prewarm_inputs_report(),
+    )
+    timing = vision_module.VisionTower.prewarm_rows(fake, 1024, blocks=1)
+    assert calls == [(1024, [1, 2, 512], 1024, 1), (1020, [1, 2, 510], 1024, 1)]
+    assert released == ["features1", "features2"] and timing == {"total_s": 3.0, "device_s": 2.0}
+    calls.clear()
+    vision_module.VisionTower.prewarm_rows(fake, 512)
+    assert [call[3] for call in calls] == [None, None]  # the default is the whole tower (run_image's own default)
+    with pytest.raises(ValueError, match="multiple of 64"):
+        vision_module.VisionTower.prewarm_rows(fake, 1000, blocks=1)
+
+
+def test_tower_prewarm_uploads_the_first_form_and_runs_the_second_on_vouched_zeros(monkeypatch, expect_error) -> None:
+    vision_module, released = _vision_module(monkeypatch)
+    from models.demos.blackhole.qwen38_flash_next.vision_reference import VisionTowerConfig
+
+    monkeypatch.delenv(vision_module.VISION_PREWARM_INPUTS_VARIABLE, raising=False)
+    calls: list[tuple] = []
+    vouched = {"zeros": "device-zeros"}
+
+    def prewarm_forward(patches, grid_thw, *, rows, blocks, device_zeros=None):
+        calls.append((patches, grid_thw.tolist()[0], rows, blocks, device_zeros))
+        following = vouched["zeros"] if device_zeros is None and patches == rows else None
+        return SimpleNamespace(features=f"features{len(calls)}", timing={"total_s": 1.0}), following
+
+    def run_image(*args, **kwargs):
+        raise AssertionError("the device mode does not prepare host images")
+
+    fake = SimpleNamespace(
+        config=VisionTowerConfig(),
+        run_image=run_image,
+        _prewarm_forward=prewarm_forward,
+        prewarm_inputs_report=vision_module.empty_prewarm_inputs_report(),
+    )
+    assert vision_module.VisionTower.prewarm_rows(fake, 1024, blocks=1) == {"total_s": 2.0}
+    assert calls == [(1024, [1, 2, 512], 1024, 1, None), (1020, [1, 2, 510], 1024, 1, "device-zeros")]
+    assert released == ["features1", "features2"]
+    report = fake.prewarm_inputs_report
+    assert report["mode"] == "device" and report["zero_upload_forms"] == 1 and report["device_zero_forms"] == 1
+
+    # Zeros the uploads do not vouch for: the second form uploads as well.
+    calls.clear()
+    vouched["zeros"] = None
+    vision_module.VisionTower.prewarm_rows(fake, 512, blocks=1)
+    assert [call[4] for call in calls] == [None, None] and report["zero_upload_forms"] == 3
+
+    # "host": every form is prepared and uploaded as a served image.
+    monkeypatch.setenv(vision_module.VISION_PREWARM_INPUTS_VARIABLE, "host")
+    hosted: list[int] = []
+    fake.run_image = lambda pixels, grid_thw, *, rows, blocks=None: (
+        hosted.append(int(pixels.shape[0])) or SimpleNamespace(features="host", timing={})
+    )
+    vision_module.VisionTower.prewarm_rows(fake, 512, blocks=1)
+    assert hosted == [512, 508] and report["prepared_forms"] == 2 and report["mode"] == "host"
+
+    monkeypatch.setenv(vision_module.VISION_PREWARM_INPUTS_VARIABLE, "zeros")
+    with expect_error(ValueError, "QWEN38_VISION_PREWARM_INPUTS"):
+        vision_module.VisionTower.prewarm_rows(fake, 512, blocks=1)
+
+
+class _SpecTensor:
+    def __init__(self, name, *, spec="bf16 tile dram", storage="DEVICE", topology="replicated 1x4") -> None:
+        self.name, self.spec, self._storage, self._topology = name, spec, storage, topology
+
+    def storage_type(self):
+        return self._storage
+
+    def tensor_topology(self):
+        return self._topology
+
+
+_ZERO_KEYS = ("pixels", "position_embedding", "cos", "sin")
+
+
+def _zeros_fake(vision_module, overrides=None):
+    def zero_inputs(rows):
+        return {key: _SpecTensor(f"zero-{key}", **(overrides or {}).get(key, {})) for key in _ZERO_KEYS}
+
+    return SimpleNamespace(
+        _prewarm_zero_inputs=zero_inputs, prewarm_inputs_report=vision_module.empty_prewarm_inputs_report()
+    )
+
+
+def test_vouched_device_zeros_are_kept_when_they_match_the_uploads(monkeypatch) -> None:
+    vision_module, released = _vision_module(monkeypatch)
+    fake = _zeros_fake(vision_module)
+    uploaded = {key: _SpecTensor(f"upload-{key}") for key in _ZERO_KEYS}
+    zeros = vision_module.VisionTower._vouched_device_zeros(fake, 512, uploaded)
+    assert sorted(zeros) == sorted(_ZERO_KEYS) and released == []
+    assert fake.prewarm_inputs_report["mismatches"] == []
+
+
+@pytest.mark.parametrize(
+    "override, field",
+    (
+        ({"cos": {"spec": "fp32 tile dram"}}, "cos spec"),
+        ({"pixels": {"storage": "HOST"}}, "pixels storage type"),
+        ({"sin": {"topology": "sharded"}}, "sin topology"),
+    ),
+)
+def test_device_zeros_that_differ_from_the_uploads_are_released_and_recorded(monkeypatch, override, field) -> None:
+    vision_module, released = _vision_module(monkeypatch)
+    fake = _zeros_fake(vision_module, override)
+    uploaded = {key: _SpecTensor(f"upload-{key}") for key in _ZERO_KEYS}
+    assert vision_module.VisionTower._vouched_device_zeros(fake, 2048, uploaded) is None
+    assert sorted(tensor.name for tensor in released) == sorted(f"zero-{key}" for key in _ZERO_KEYS)
+    (mismatch,) = fake.prewarm_inputs_report["mismatches"]
+    assert mismatch["rows"] == 2048 and mismatch["input"] == field
+
+
+def test_prewarm_zero_uploads_are_the_served_uploads_of_prepare(monkeypatch) -> None:
+    """The first form uploads, through the served ``_upload_activation``, host tensors of exactly the shapes, dtypes
+    and layouts ``prepare`` gives a served image of the same grid and bucket, and the windows ``prepare`` computes:
+    the served upload programs (``from_torch``'s device tilize) compile for every bucket."""
+
+    vision_module, _ = _vision_module(monkeypatch)
+    import torch
+
+    from models.demos.blackhole.qwen38_flash_next.vision_reference import VisionTowerConfig, vision_tensor_shapes
+
+    config = VisionTowerConfig()
+    uploads: list[torch.Tensor] = []
+    seen: dict[str, object] = {}
+    fake = SimpleNamespace(config=config, position_table=torch.zeros(vision_tensor_shapes(config)["pos_embed.weight"]))
+    fake._image_input_widths = lambda: vision_module.VisionTower._image_input_widths(fake)
+    fake._depth = lambda blocks: vision_module.VisionTower._depth(fake, blocks)
+
+    def upload_activation(host):
+        uploads.append(host)
+        return f"upload{len(uploads)}"
+
+    def upload_windows(windows):
+        seen["windows"] = windows
+        return "windows"
+
+    def vouched_device_zeros(rows, inputs):
+        seen["vouched"] = (rows, dict(inputs))
+        return "zeros"
+
+    def run_device(inputs, sizes, **kwargs):
+        seen["run"] = (dict(inputs), sizes)
+        return "output"
+
+    fake._upload_activation = upload_activation
+    fake._upload_windows = upload_windows
+    fake._vouched_device_zeros = vouched_device_zeros
+    fake._run_device = run_device
+
+    rows = 1024
+    for patches in (rows, rows - 4):
+        uploads.clear(), seen.clear()
+        grid_thw = torch.tensor([[1, 2, patches // 2]], dtype=torch.long)
+        output, following = vision_module.VisionTower._prewarm_forward(fake, patches, grid_thw, rows=rows, blocks=1)
+        served = vision_module.VisionTower.prepare(fake, torch.zeros(patches, config.patch_dim), grid_thw, rows)
+        assert [(tuple(t.shape), t.dtype, t.is_contiguous()) for t in uploads] == [
+            (tuple(getattr(served, key).shape), getattr(served, key).dtype, getattr(served, key).is_contiguous())
+            for key in _ZERO_KEYS
+        ]
+        assert torch.equal(seen["windows"], served.windows)
+        assert seen["run"][1] == (served.tokens, served.patches, served.rows)
+        assert ("vouched" in seen) == (patches == rows) and following == ("zeros" if patches == rows else None)
+
+    # With device zeros the form uploads only its windows.
+    uploads.clear(), seen.clear()
+    zeros = {key: f"zero-{key}" for key in _ZERO_KEYS}
+    grid_thw = torch.tensor([[1, 2, 510]], dtype=torch.long)
+    _, following = vision_module.VisionTower._prewarm_forward(
+        fake, 1020, grid_thw, rows=rows, blocks=1, device_zeros=zeros
+    )
+    assert uploads == [] and following is None
+    assert seen["run"][0] == {**zeros, "windows": "windows"}
+
+
+def test_served_upload_sends_prepare_outputs_through_upload_activation() -> None:
+    pytest.importorskip("ttnn")
+    import models.demos.blackhole.qwen38_flash_next.ttnn.vision as vision_module
+
+    source = inspect.getsource(vision_module.VisionTower._upload_inputs)
+    for key in _ZERO_KEYS:
+        assert f'"{key}": self._upload_activation(inputs.{key})' in source
+
+
+def test_prewarm_attention_windows_are_the_served_images() -> None:
+    pytest.importorskip("ttnn")
+    import torch
+
+    import models.demos.blackhole.qwen38_flash_next.ttnn.vision as vision_module
+    from models.demos.blackhole.qwen38_flash_next.vision_reference import attention_segments
+
+    for patches, expected in ((1024, [0, 1024]), (1020, [0, 1020, 1024])):
+        grid_thw = torch.tensor([[1, 2, patches // 2]], dtype=torch.long)
+        windows = vision_module.attention_windows(attention_segments(grid_thw), patches, 1024)
+        assert windows.dtype == torch.int32 and windows.tolist() == expected
+
+
+def test_run_image_runs_the_requested_blocks_then_the_merger(monkeypatch) -> None:
+    vision_module, _ = _vision_module(monkeypatch)
+    from models.demos.blackhole.qwen38_flash_next.vision_reference import VisionTowerConfig
+
+    config = VisionTowerConfig()
+    seen: dict[str, list] = {"blocks": [], "merged": []}
+
+    def tower_block(index, hidden, cos, sin, windows, probe=None):
+        seen["blocks"].append((index, hidden))
+        return f"h{index + 1}"
+
+    def merge_patches(hidden, probe=None):
+        seen["merged"].append(hidden)
+        return "features"
+
+    fake = SimpleNamespace(
+        config=config,
+        mesh_device=None,
+        prepare=lambda patches, grid, rows: SimpleNamespace(tokens=rows // 4, patches=rows, rows=rows),
+        _upload_inputs=lambda inputs: {
+            "pixels": "p",
+            "position_embedding": "e",
+            "cos": "c",
+            "sin": "s",
+            "windows": "w",
+        },
+        embed_patches=lambda pixels, position: "h0",
+        tower_block=tower_block,
+        merge_patches=merge_patches,
+    )
+    # run_image's device stages (shared with the prewarm's device-zero forms) on the fake.
+    fake._depth = lambda blocks: vision_module.VisionTower._depth(fake, blocks)
+    fake._run_device = lambda *args, **kwargs: vision_module.VisionTower._run_device(fake, *args, **kwargs)
+    run = vision_module.VisionTower.run_image
+    output = run(fake, None, None, rows=1024, blocks=1)
+    assert seen["blocks"] == [(0, "h0")] and seen["merged"] == ["h1"] and output.features == "features"
+    seen["blocks"].clear(), seen["merged"].clear()
+    run(fake, None, None, rows=1024)  # the served form: every block, in order, each on the previous output
+    assert [index for index, _ in seen["blocks"]] == list(range(config.depth))
+    assert seen["blocks"][1] == (1, "h1") and seen["merged"] == [f"h{config.depth}"]
+    for bad in (0, config.depth + 1, True, 1.0):
+        with pytest.raises(ValueError, match="blocks must be"):
+            run(fake, None, None, rows=1024, blocks=bad)
+
+
+def test_source_pins_only_the_prewarm_cuts_the_tower_short() -> None:
+    hook = inspect.getsource(residency.Qwen38VisionResidency.vision_prewarm)
+    assert "prewarm_rows(rows, blocks=self.prewarm_blocks)" in hook
+    served = inspect.getsource(residency.Qwen38VisionResidency.run_image_in_bucket)
+    assert 'if "blocks" in kwargs:' in served and "blocks=" not in served
+    server = (ROOT / "tools" / "qwen38_chat_server.py").read_text(encoding="utf-8")
+    assert "blocks=" not in "".join(line for line in server.splitlines() if "run_image" in line)
+
+
 def test_compose_warm_hooks_runs_in_order_and_is_none_without_hooks() -> None:
     order: list[str] = []
     hook = residency.compose_warm_hooks(
@@ -312,7 +671,11 @@ def test_source_pins_the_tower_always_windows_and_the_served_entry_passes_the_bu
     prepare = ast.unparse(
         next(n for n in ast.walk(ast.parse(source)) if isinstance(n, ast.FunctionDef) and n.name == "prepare")
     )
-    assert "windows = torch.tensor(boundaries, dtype=torch.int32)" in prepare and "windows = None" not in prepare
+    assert "windows = attention_windows(segments, patches, rows)" in prepare and "windows = None" not in prepare
+    windows = ast.unparse(
+        next(n for n in ast.walk(ast.parse(source)) if isinstance(n, ast.FunctionDef) and n.name == "attention_windows")
+    )
+    assert "return torch.tensor(boundaries, dtype=torch.int32)" in windows and "if rows != patches" in windows
     assert "if rows < patches or rows % TILE" in prepare
     residency_source = inspect.getsource(residency.Qwen38VisionResidency.run_image_in_bucket)
     assert "rows = self.rows_for(" in residency_source and "rows=rows" in residency_source

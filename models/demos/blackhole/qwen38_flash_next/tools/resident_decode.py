@@ -3,10 +3,12 @@
 The traced HEAD/TAIL chain replays one graph per GDN ring phase (position mod 4); the constants here pin that
 structure, the guards keep host I/O out of a trace body, and the row helpers read the token row the device resolves.
 """
+
 from __future__ import annotations
 
 import inspect
 import math
+import os
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from typing import Any, Sequence
@@ -86,6 +88,23 @@ class ResidentDecodeError(RuntimeError):
 
 def utc_now() -> str:
     return datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+
+
+TRACE_VERIFY_GC_EACH_VARIABLE = "QWEN38_TRACE_VERIFY_GC_EACH"
+
+
+def verify_traces_before_replay(tracker: Any, trace_ids: Sequence[int]) -> None:
+    """Every trace's unsafe-allocation check after one garbage collection (``verify_all_before_replay``) instead of
+    one full collection per trace, about 0.1 s each on the chat server's heap.  The checks allocate nothing, so the
+    later collections found nothing the first did not.  ``QWEN38_TRACE_VERIFY_GC_EACH=1``, or a tracker without the
+    several-trace method, collects before every trace as before."""
+
+    verify_all = getattr(tracker, "verify_all_before_replay", None)
+    if verify_all is None or os.environ.get(TRACE_VERIFY_GC_EACH_VARIABLE):
+        for trace_id in trace_ids:
+            tracker.verify_before_replay(trace_id)
+        return
+    verify_all(list(trace_ids))
 
 
 def program_cache_count(mesh: Any) -> int:

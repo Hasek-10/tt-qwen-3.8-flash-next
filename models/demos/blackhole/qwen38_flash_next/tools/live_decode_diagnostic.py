@@ -778,9 +778,36 @@ class Qwen38LiveDecodeConstruction:
 
 
 def missing_bf4_layers(builder: Qwen38TTNNBuilder) -> tuple[tuple[str, int], ...]:
-    """The slots the builder's BF4 cache does not hold yet (each ``verify_layer`` hashes a present record)."""
+    """The slots the builder's BF4 cache does not hold yet; every present record is SHA-256 verified.
 
-    return tuple(slot for slot in EXPECTED_SLOTS if builder.bf4_cache.verify_layer(*slot) is None)
+    A cache with ``background_inventory`` (ttnn/bf4_background.py) reads only its manifest here and verifies every
+    layer in the background while the dense weights build; the target build waits for all of them before it returns.
+    Otherwise this is a start's first full verification, so the hashing cost lands here: the builder's later
+    ``require_bf4_layers`` and each ``load_layer`` reuse that session trust while the files' stat signatures hold.
+    The production cache hashes the slots on the ``ttnn.parallel_load`` pool (``verify_layers``: every artifact is
+    still hashed, only the waiting overlaps; ``TT_PARALLEL_LOAD=0`` verifies serially).  A cache without
+    ``verify_layers`` (the read-only diagnostic corpus adapter) is walked one ``verify_layer`` at a time.
+    """
+
+    cache = builder.bf4_cache
+    # A cache that verifies in the background (ttnn/bf4_background.py) reads only its manifest here and starts hashing
+    # every layer while the dense weights build; it answers None when the ordinary hashing inventory must run instead
+    # (switched off, or a layer is missing and about to be staged).
+    background_inventory = getattr(cache, "background_inventory", None)
+    if background_inventory is not None:
+        missing = background_inventory(EXPECTED_SLOTS)
+        if missing is not None:
+            return tuple(missing)
+    verify_layers = getattr(cache, "verify_layers", None)
+    if verify_layers is None:
+        records = tuple(cache.verify_layer(*slot) for slot in EXPECTED_SLOTS)
+    else:
+        records = tuple(verify_layers(EXPECTED_SLOTS))
+    if len(records) != len(EXPECTED_SLOTS):
+        raise LiveDecodeDiagnosticError(
+            f"BF4 inventory returned {len(records)} records for {len(EXPECTED_SLOTS)} expected slots"
+        )
+    return tuple(slot for slot, record in zip(EXPECTED_SLOTS, records) if record is None)
 
 
 def construct_live_decode_diagnostic(
@@ -870,12 +897,16 @@ def construct_live_decode_diagnostic(
 
     if require_complete:
         _mark(marker, "before-diagnostic-record-attachment")
-        backbone = builder.require_complete_backbone_bf4()
-        mtp = builder.require_bf4_layers(namespace="mtp", layer_indices=(0,))
-        if len(backbone) != BACKBONE_LAYERS or len(mtp) != 1:
-            raise LiveDecodeDiagnosticError(
-                f"real builder attached {len(backbone)} backbone and {len(mtp)} MTP records, expected 48/1"
-            )
+        # With the BF4 layers verifying in the background (ttnn/bf4_background.py), attaching their records here would
+        # wait for every hash before the dense weights could build; the target build attaches them after its preload
+        # instead (wait_background_verification, then require_complete_backbone_bf4), and the MTP build its layer.
+        if not getattr(builder.bf4_cache, "background_verification_active", lambda: False)():
+            backbone = builder.require_complete_backbone_bf4()
+            mtp = builder.require_bf4_layers(namespace="mtp", layer_indices=(0,))
+            if len(backbone) != BACKBONE_LAYERS or len(mtp) != 1:
+                raise LiveDecodeDiagnosticError(
+                    f"real builder attached {len(backbone)} backbone and {len(mtp)} MTP records, expected 48/1"
+                )
         _mark(marker, "after-diagnostic-record-attachment")
     return Qwen38LiveDecodeConstruction(
         prepared=prepared,

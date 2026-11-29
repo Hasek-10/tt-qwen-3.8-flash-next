@@ -31,6 +31,7 @@ command queue 0) and are joined before the next step's host writes.  The 1-row p
 
 from __future__ import annotations
 
+import os
 import threading
 import time
 from collections.abc import Callable, Sequence
@@ -38,6 +39,7 @@ from dataclasses import dataclass
 from typing import Any
 
 import torch
+
 import ttnn
 from models.demos.blackhole.qwen38_flash_next.config import LAYER_PATTERN
 from models.demos.blackhole.qwen38_flash_next.ttnn import gdn as gdn_module
@@ -71,6 +73,28 @@ KV_STAGINGS = 2
 FILL_FAMILIES = ("compressed", "recurrent", "staging", "ring", "ple")
 # Lane axis of every family's device tensors.
 LANE_AXIS = {"kv": 2, "compressed": 0, "recurrent": 0, "staging": 1, "ring": 1, "ple": 1, "conv": 2}
+# The lanes prepare's allocation (the traced chain's warm hook): the lane states' zeros are made on the device
+# (QSA ``_allocate_device_zeros``) and the conversation checkpoints' host slots are allocated in their per-device
+# layout (:func:`host_tensor_like`).  ``QWEN38_LANES_LEGACY_PREPARE=1`` restores the host-filled uploads and the
+# torch-built host slots: the A/B of the warm hook's allocate.
+LEGACY_PREPARE_ENV = "QWEN38_LANES_LEGACY_PREPARE"
+
+
+def legacy_lane_prepare() -> bool:
+    """True when ``QWEN38_LANES_LEGACY_PREPARE`` asks for the old allocation paths."""
+
+    return os.environ.get(LEGACY_PREPARE_ENV, "").strip().lower() in ("1", "true", "yes", "on")
+
+
+def host_tensor_like(template, mesh_device):
+    """A zeroed host tensor with ``template``'s per-device spec and mesh topology, its shard buffers allocated
+    directly (``ttnn.allocate_tensor_on_host``: one value-initialised buffer per device, no torch tensor, no tilize
+    and no mesh split).  A checkpoint's host slot is written whole by ``copy_device_to_host_tensor`` before any
+    restore reads it, so its layout is what matters; the bytes are zeros as ``Qwen38LaneFamily.allocate`` makes."""
+
+    tensor = ttnn.allocate_tensor_on_host(template.spec, mesh_device)
+    tensor.update_tensor_topology(template.tensor_topology())
+    return tensor
 
 
 def _tensor_key(tensor) -> tuple[str, int]:
@@ -741,9 +765,13 @@ class Qwen38TTNNStateCheckpoints:
             raise ValueError(f"checkpoint chunk rows must divide the context {context}, got {chunk_rows!r}")
         self.pager, self.slots, self.chunk_rows = pager, slots, chunk_rows
         mesh = pager.mesh_device
-        self.packs = tuple(
-            {name: family.allocate(mesh, device=False) for name, family in pager.families.items() if name != "kv"}
-            for _ in range(slots)
+        # Slot 0 is built from torch zeros (``Qwen38LaneFamily.allocate``); the other slots copy its per-device
+        # spec and topology into directly allocated host buffers (``host_tensor_like``) unless the legacy path is on.
+        self.legacy_host_slots = legacy_lane_prepare()
+        first = {name: family.allocate(mesh, device=False) for name, family in pager.families.items() if name != "kv"}
+        self.packs = (first,) + tuple(
+            {name: self._host_slot(pager.families[name], template) for name, template in first.items()}
+            for _ in range(slots - 1)
         )
         kv = pager.families.get("kv")
         self.kv_family = (
@@ -752,6 +780,12 @@ class Qwen38TTNNStateCheckpoints:
             else Qwen38LaneFamily("kv", (1, 1, chunk_rows, KV_WIDTH), kv.shard_dim, kv.placement, kv.dtype, kv.layout)
         )
         self.kv_chunks: dict[tuple[int, int, int], Any] = {}  # (slot, layer, chunk) -> host tensor
+        self._kv_template = None  # the KV chunk layout the direct host chunks copy (never handed out)
+
+    def _host_slot(self, family: Qwen38LaneFamily, template):
+        if self.legacy_host_slots:
+            return family.allocate(self.pager.mesh_device, device=False)
+        return host_tensor_like(template, self.pager.mesh_device)
 
     def chunks(self, rows: int) -> int:
         """The KV chunks of a checkpoint at position ``rows``: the rows below it, rounded up to a whole chunk."""
@@ -764,7 +798,9 @@ class Qwen38TTNNStateCheckpoints:
     def _host_chunk(self, slot: int, layer: int, chunk: int):
         key = (slot, layer, chunk)
         if key not in self.kv_chunks:
-            self.kv_chunks[key] = self.kv_family.allocate(self.pager.mesh_device, device=False)
+            if self._kv_template is None and not self.legacy_host_slots:
+                self._kv_template = self.kv_family.allocate(self.pager.mesh_device, device=False)
+            self.kv_chunks[key] = self._host_slot(self.kv_family, self._kv_template)
         return self.kv_chunks[key]
 
     def reserve(self, slot: int, chunks: int) -> None:
@@ -782,18 +818,45 @@ class Qwen38TTNNStateCheckpoints:
         for key in [key for key in self.kv_chunks if key[0] == slot]:
             del self.kv_chunks[key]
 
-    def save(self, slot: int, rows: int) -> float:
+    def kv_layers(self, layers=None) -> tuple[int, ...]:
+        """The KV layers a save or a restore touches: every layer (``None``), or the given distinct layer indices."""
+
+        count = len(self.pager.layout.kv)
+        if layers is None:
+            return tuple(range(count))
+        chosen = tuple(layers)
+        if len(set(chosen)) != len(chosen) or any(type(layer) is not int or not 0 <= layer < count for layer in chosen):
+            raise ValueError(f"checkpoint KV layers must be distinct indices in [0, {count}), got {chosen!r}")
+        return chosen
+
+    def uniform_kv(self) -> bool:
+        """Whether every KV cache of the layout has layer 0's shape, dtype, layout and memory config (so one layer's
+        chunk slices and writes are every layer's programs)."""
+
+        kv = self.pager.layout.kv
+        key = lambda tensor: (
+            tuple(tensor.shape),
+            tensor.dtype,
+            tensor.layout,
+            str(tensor.memory_config()),
+        )  # noqa: E731
+        return all(key(tensor) == key(kv[0]) for tensor in kv)
+
+    def save(self, slot: int, rows: int, *, layers=None) -> float:
         """The layout's state into ``slot``: the packs whole and the KV rows below ``rows``, one cache's chunks on
-        device at a time (the transient slices stay one layer's, whatever the context).  Returns the wall ms."""
+        device at a time (the transient slices stay one layer's, whatever the context).  ``layers`` limits the KV to
+        those layers (the warm-up's round trip).  Returns the wall ms."""
 
         slot, chunks, pager = _exact_index(slot, self.slots, label="checkpoint slot"), self.chunks(rows), self.pager
+        kv_layers = self.kv_layers(layers)
         started = time.perf_counter_ns()
         with ttnn.corruptible_allocation_scope(pager.mesh_device):
             pager._run_pack(0)
             pager._fence()
             for name, pack in pager.packs.items():
                 ttnn.copy_device_to_host_tensor(pack, self.packs[slot][name], blocking=False, cq_id=pager.cq_id)
-            for layer, cache in enumerate(pager.layout.kv):
+            for layer in kv_layers:
+                cache = pager.layout.kv[layer]
                 parts = []
                 for chunk in range(chunks):
                     start = chunk * self.chunk_rows
@@ -806,14 +869,15 @@ class Qwen38TTNNStateCheckpoints:
             pager._fence()  # the packs' copies, when the layout holds no KV
         return (time.perf_counter_ns() - started) / 1e6
 
-    def restore(self, slot: int, rows: int) -> float:
+    def restore(self, slot: int, rows: int, *, layers=None) -> float:
         """``slot``'s state back into the layout: the packs unpacked, the KV chunks below ``rows`` written at their
-        rows.  Returns the wall ms."""
+        rows (``layers``: only those layers' KV, as ``save``).  Returns the wall ms."""
 
         slot, chunks, pager = _exact_index(slot, self.slots, label="checkpoint slot"), self.chunks(rows), self.pager
+        kv_layers = self.kv_layers(layers)
         missing = [
             (layer, chunk)
-            for layer in range(len(pager.layout.kv))
+            for layer in kv_layers
             for chunk in range(chunks)
             if (slot, layer, chunk) not in self.kv_chunks
         ]
@@ -825,7 +889,8 @@ class Qwen38TTNNStateCheckpoints:
                 ttnn.copy_host_to_device_tensor(self.packs[slot][name], pack, cq_id=pager.cq_id)
             pager._fence()
             pager._run_unpack(0)
-            for layer, cache in enumerate(pager.layout.kv):
+            for layer in kv_layers:
+                cache = pager.layout.kv[layer]
                 for chunk in range(chunks):
                     part = ttnn.to_device(
                         self.kv_chunks[(slot, layer, chunk)], pager.mesh_device, memory_config=ttnn.DRAM_MEMORY_CONFIG

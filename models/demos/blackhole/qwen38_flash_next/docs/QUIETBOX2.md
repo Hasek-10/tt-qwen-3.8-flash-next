@@ -97,8 +97,7 @@ had a median of 2.2 s and a 90th percentile of 18.5 s (2026-10-30 to 10-31).
    models/demos/blackhole/qwen38_flash_next/tools/run_qwen38_chat_server.sh \
        --profile qb2 --host 127.0.0.1 --port 8000 --allocated-context 65536 \
        --mtp 4 --lanes 6 --prefill-slab 2048 --lanes-prefix-reuse --lanes-conversations 20 \
-       --checkpoint /data/Qwen3.8-Flash-Next --cache-root /data/qwen38-cache \
-       --acceptance --require-json-96
+       --checkpoint /data/Qwen3.8-Flash-Next --cache-root /data/qwen38-cache
    ```
 
    | Flag | Why |
@@ -108,9 +107,10 @@ had a median of 2.2 s and a 90th percentile of 18.5 s (2026-10-30 to 10-31).
    | `--prefill-slab 2048` | long prompts prefill in 2,048-row slabs |
    | `--lanes-prefix-reuse` | the shared system prompt and tools are read once |
    | `--lanes-conversations 20` | one checkpoint per agent: 0.2 GB of host memory each plus 0.2 GB per 4k tokens held, up to 68 GB at 64k |
-   | `--acceptance --require-json-96` | the server replays the reference prompts and refuses to serve unless they match the CPU 96/96, the reuse pins included |
+   | no `--acceptance` | the start skips the reference replays, 38 s of a warm start; *Startup acceptance* below says when to add `--acceptance --require-json-96` |
 
-3. **Wait for ready.** The log prints `"event": "ready"` after about 5 minutes. The first start at a new window
+3. **Wait for ready.** The log prints `"event": "ready"` about 23 s after a warm start (39 s from a cold
+   page cache, 61 s with `--acceptance`). The first start at a new window
    builds that window's caches under `--cache-root` (about 10 GB, once). Then `curl -s 127.0.0.1:8000/health` and
    `curl -s 127.0.0.1:8000/v1/models`; the second reports the window clients should use.
 4. **Run it as a service** so a crash restarts it from a clean device:
@@ -124,8 +124,9 @@ had a median of 2.2 s and a 90th percentile of 18.5 s (2026-10-30 to 10-31).
    [Service]
    User=ttuser
    WorkingDirectory=/data/flash-next
-   ExecStartPre=-/home/ttuser/.tenstorrent-venv/bin/tt-smi -r
-   ExecStart=/data/flash-next/models/demos/blackhole/qwen38_flash_next/tools/run_qwen38_chat_server.sh --profile qb2 --host 127.0.0.1 --port 8000 --allocated-context 65536 --mtp 4 --lanes 6 --prefill-slab 2048 --lanes-prefix-reuse --lanes-conversations 20 --checkpoint /data/Qwen3.8-Flash-Next --cache-root /data/qwen38-cache --acceptance --require-json-96
+   ExecStartPre=-/usr/bin/python3 -I /data/flash-next/models/demos/blackhole/qwen38_flash_next/tools/reset_if_needed.py \
+       --cache-root /data/qwen38-cache --smi /home/ttuser/.tenstorrent-venv/bin/tt-smi
+   ExecStart=/data/flash-next/models/demos/blackhole/qwen38_flash_next/tools/run_qwen38_chat_server.sh --profile qb2 --host 127.0.0.1 --port 8000 --allocated-context 65536 --mtp 4 --lanes 6 --prefill-slab 2048 --lanes-prefix-reuse --lanes-conversations 20 --checkpoint /data/Qwen3.8-Flash-Next --cache-root /data/qwen38-cache
    Restart=on-failure
    RestartSec=30
    TimeoutStopSec=180
@@ -135,11 +136,88 @@ had a median of 2.2 s and a 90th percentile of 18.5 s (2026-10-30 to 10-31).
    WantedBy=multi-user.target
    ```
 
+   `reset_if_needed.py` resets the boards only when the last run did not stop cleanly: no STOPPED record (a kill),
+   a `fail` status, an error or a cleanup error in `result.json`. A reset costs about 43 s, of which about 38 s is
+   Ethernet link retraining (`tt-smi -r --eth_train_skip` only moves that wait into the next start's topology
+   discovery), and a start straight after a clean SIGTERM stop reaches READY as fast as one after a reset (92.2 s
+   against 91.2 s, 2026-11-29). A device left dirty by something that writes no run record fails its first start at
+   device init; `Restart=on-failure` then starts again, and that start resets. `--mode always` restores a reset
+   before every start.
    The server drains the request in flight on SIGTERM, then closes the mesh. tt-metal pins host memory, so the
    service needs `LimitMEMLOCK=infinity`. The server has no authentication: keep it on loopback or a private bridge.
 5. **Measure it under agent traffic:** `python3 models/demos/blackhole/qwen38_flash_next/tools/bench_agents.py
    --url http://127.0.0.1:8000 --levels 6 --turns 6` runs six agents for six turns each, every turn the whole
    conversation with a tool defined. Pause any other client first: its six agents take all six lanes.
+
+## Startup options
+
+### Startup acceptance (off by default)
+
+`--acceptance --require-json-96` replays the shipped CPU greedy records before READY: the twelve study records and
+the slab record through the single stream (24.4 s), the same records through the lane scheduler against that replay
+(10.1 s), then the prefix-reuse and conversation pins on the `json` record (1.8 s and 1.7 s). The server refuses to
+serve unless `json` matches the CPU 96/96 and every pin holds. That is 38 s of a 61 s warm start, so the commands
+above leave it off: a warm start reaches READY in 23.5 s (four starts, 23.35 to 23.60 s, against three with it at
+61.37 to 61.53 s; a cold page cache 38.7 s; 2026-11-29). The replies are the same either way: 11 text requests
+(sequential and six at once) and 16 image requests answered identically with and without it, the program cache
+held 1,744 entries after them both ways, and the first request after READY was not slower (0.54 s against 0.59 s).
+
+Without it a start still refuses on the checks that replay no prompt: a cache that fails its verification, a
+program-cache miss after the captures (forbidden from then on), and lane DRAM growth over the admission's estimate.
+What it no longer catches before READY is a numerical regression, a change in the code, tt-metal, the firmware or a
+cache that moves the greedy stream. Start once with `--acceptance --require-json-96` after any such change; READY's
+`acceptance_gate_pass` is then `true` (without the replay it is `null`). `tools/load_timing/time_warm_start.fish`
+follows the commands above; `Q38_ACCEPTANCE=1` adds the replay.
+
+### Verification between starts
+
+The BF4 expert cache (64.6 GiB) and the model I/O cache (1.9 GB) are SHA-256 verified against their manifests. A
+start now hashes only what is not covered by `verification-ledger.json`, the ledger beside each cache's manifest:
+an artifact is trusted without hashing when it is the file its last full hash read (same device, inode, size,
+modification and status-change time) and that hash is less than 24 hours old. Anything else is hashed, and a hash
+rewrites the artifact's entry, so each cache is hashed in full at most about once a day. A corrupt private copy, a
+replaced file, a write, a `chmod` or a new hard link moves one of those fields, so the artifact is hashed, and a bad
+artifact fails the start before READY with the established error. What trust cannot see is a byte that changes
+without any metadata moving, such as a device-level bit flip; the trust window bounds that. READY's `verification`
+record reports the mode and how many artifacts were trusted or hashed. `QWEN38_VERIFY_MODE=full` hashes everything
+on every start; `QWEN38_VERIFY_TRUST_HOURS` sets the window.
+
+### glibc malloc tunables
+
+`run_qwen38_chat_server.sh` exports `GLIBC_TUNABLES=glibc.malloc.tcache_count=1024:glibc.malloc.trim_threshold=4294967296:glibc.malloc.mmap_threshold=33554432:glibc.malloc.top_pad=67108864`
+unless `GLIBC_TUNABLES` is already set: a larger per-thread allocation cache, and freed memory kept rather than
+trimmed and unmapped. A warm start reaches READY about 1.3 s sooner from its first phase marker (two starts each
+way, alternating, 2026-11-29); the cost is that the process keeps the memory it frees. The launcher prints the value
+it runs with. `QWEN38_MALLOC_TUNABLES=0` runs with glibc's defaults.
+
+### Retrying at once after a skipped reset (opt-in)
+
+A start straight after a clean stop skips the board reset. Twice in about 20 such starts (2026-11-29) device 1's
+power state could not be set at the mesh open (`Setting power state failed on device 1`, then
+`NOC0 is hung on PCIe device ID 1`): the start fails, systemd waits `RestartSec=30`, and the next start resets. With
+these unit lines the launcher runs the server under `tools/reset_retry.sh`, which resets and starts once more at
+once, so such a start costs the 43 s reset rather than the reset plus 30 s:
+
+```ini
+Environment=QWEN38_LAUNCHER_RESET_RETRY=1
+Environment=QWEN38_RESET_SMI=/home/ttuser/.tenstorrent-venv/bin/tt-smi
+KillMode=mixed
+ExecStartPre=-/usr/bin/python3 -I /data/flash-next/models/demos/blackhole/qwen38_flash_next/tools/reset_if_needed.py \
+    --cache-root /data/qwen38-cache --smi /home/ttuser/.tenstorrent-venv/bin/tt-smi \
+    --decision-file /data/qwen38-cache/runs/.reset-decision
+```
+
+The retry happens only when the helper's decision for this start was `skip` (written in the last 10 minutes), the
+server exited non-zero, its run directory has no READY, and no stop was asked for; the second start gets a new run
+directory. `KillMode=mixed` sends systemd's SIGTERM to the wrapper alone, which forwards it once. Without
+`QWEN38_LAUNCHER_RESET_RETRY` the launcher execs the server as before (the timing harness relies on that).
+
+### Tokenizer check
+
+The server refuses a transformers release that rewrites the tokenizer backend: the loaded backend must serialize
+exactly as `tokenizer.json` parsed by `tokenizers` does. That reference parse is kept between starts as a digest under
+`QWEN38_TOKENIZER_CACHE_DIR` (default `~/.cache/qwen38`), keyed by the file's SHA-256 and the `tokenizers` build;
+a start whose backend matches it skips the parse (about 0.33 s), and anything else parses and compares as before.
 
 ## Known issues on the QuietBox 2
 

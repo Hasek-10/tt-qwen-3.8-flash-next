@@ -38,16 +38,21 @@ locks and enforcing broker lease.
 
 from __future__ import annotations
 
+import hashlib
+import os
+import tempfile
 import time
 import warnings
 from collections.abc import Callable, Sequence
-from contextlib import AbstractContextManager
+from contextlib import AbstractContextManager, contextmanager
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any, NoReturn
 
 import torch
 
 import ttnn
+from models.demos.blackhole.qwen38_flash_next import mrope, vision_splice
 from models.demos.blackhole.qwen38_flash_next.config import CONFIG_SHA256, LAYER_PATTERN, Qwen38Config
 from models.demos.blackhole.qwen38_flash_next.ttnn import gdn as gdn_module
 from models.demos.blackhole.qwen38_flash_next.ttnn import moe as moe_module
@@ -68,7 +73,6 @@ from models.demos.blackhole.qwen38_flash_next.ttnn.contracts import (
     require_rope_shift,
     tensor_metadata,
 )
-from models.demos.blackhole.qwen38_flash_next import mrope, vision_splice
 from models.demos.blackhole.qwen38_flash_next.ttnn.embedding import (
     Qwen38ShardedLogits,
     Qwen38TTNNEmbeddingSyncPolicy,
@@ -121,6 +125,52 @@ EXPECTED_VOCAB_RANGES = tuple(
 # neither the host-written PLE row nor the position and the retained handoff is
 # released by that layer's release_input keyword alone.
 GENERIC_HEAD_LAYERS = 1
+
+
+# Eager warm passes through a subset of the backbone (QWEN38_WARM_LAYERS, ``warm_layer_mode``).  A layer's programs
+# depend on its type and on its role in the body, never on its weights' addresses (program-cache keys hash the op,
+# its attributes and the tensor specs), so one layer of each (role, type) compiles what all 48 would: measured
+# 2026-11-29, a full chat warm pass added programs in layers 0, 1 and 3 only (+17, +10, +16) and the chunk passes in
+# layers 0, 1 and 3 only, the other 45 calls being cache hits at 4-12 ms of host dispatch each.  Captures always
+# record the whole body (``_require_full_layers``), and misses stay forbidden after the warm, so a program a subset
+# warm left out fails the start at its capture instead of compiling at serve time.
+WARM_LAYERS_ENV = "QWEN38_WARM_LAYERS"
+WARM_LAYER_MODES = ("subset", "full")
+
+
+def warm_layer_mode(environ=None) -> str:
+    """``QWEN38_WARM_LAYERS``: "subset" (unset or empty, the default) or "full" (every warm pass runs all 48 layers)."""
+
+    value = (os.environ if environ is None else environ).get(WARM_LAYERS_ENV, "") or "subset"
+    if value not in WARM_LAYER_MODES:
+        raise ValueError(f"{WARM_LAYERS_ENV} must be one of {WARM_LAYER_MODES}, got {value!r}")
+    return value
+
+
+def warm_layer_indices(layer_types, *, head_layers: int, ple_layer: int) -> tuple[int, ...]:
+    """The backbone layers a subset warm pass runs: the first layer of each type in the HEAD and in the TAIL, the
+    first TAIL layer of each type that is neither the PLE layer nor the first TAIL layer (a plain layer), the PLE
+    layer, the first TAIL layer and the last layer."""
+
+    types = list(layer_types)
+    count = len(types)
+    if not 0 < head_layers < count or not 0 <= ple_layer < count:
+        raise ValueError(f"head_layers {head_layers} / ple_layer {ple_layer} outside {count} layers")
+    chosen = {ple_layer, head_layers, count - 1}
+    for segment in (range(head_layers), range(head_layers, count)):
+        seen = set()
+        for index in segment:
+            if types[index] not in seen:
+                seen.add(types[index])
+                chosen.add(index)
+    plain = set()
+    for index in range(head_layers, count):
+        if index not in (ple_layer, head_layers) and types[index] not in plain:
+            plain.add(types[index])
+            chosen.add(index)
+    return tuple(sorted(chosen))
+
+
 GENERIC_TRACE_PARTS_SINGLE = ("body",)
 GENERIC_TRACE_PARTS_SPLIT = ("head", "tail")
 
@@ -320,6 +370,80 @@ def _host_rope(position: int, inverse_frequency: torch.Tensor) -> tuple[torch.Te
     return mrope.rope_row(position, inverse_frequency)
 
 
+# The resident RoPE tables are built one ``_host_rope`` row at a time (the batched ``torch.outer`` path may differ in the
+# last bit): 65,536 rows, about 0.7 s of a warm start's state allocation (2026-11-29).  A start whose builder names a
+# cache directory stores the two BF16 host tables once and loads them afterwards, keyed by everything that decides
+# their bits: the format below, ``mrope.py`` (``rope_row`` and ``rope_inverse_frequency``), the torch release and its
+# CPU kernel capability, the inverse frequencies and the row count.  A loaded table must also equal ``_host_rope`` on
+# four rows; anything else builds the rows as before.
+ROPE_TABLE_CACHE_FORMAT = 1
+_ROPE_SPOT_CHECK_ROWS = 4
+
+
+def _rope_table_cache_key(inverse_frequency: torch.Tensor, allocated_context: int) -> str:
+    digest = hashlib.sha256()
+    digest.update(f"qwen38-rope-table/v{ROPE_TABLE_CACHE_FORMAT}\0".encode())
+    digest.update(Path(mrope.__file__).read_bytes())
+    for part in (torch.__version__, torch.backends.cpu.get_cpu_capability(), str(allocated_context), str(QSA_ROPE_DIM)):
+        digest.update(part.encode() + b"\0")
+    digest.update(inverse_frequency.detach().to(torch.float32).contiguous().numpy().tobytes())
+    return digest.hexdigest()
+
+
+def _rope_rows_by_position(
+    inverse_frequency: torch.Tensor, allocated_context: int
+) -> tuple[torch.Tensor, torch.Tensor]:
+    rows = [_host_rope(position, inverse_frequency) for position in range(allocated_context)]
+    return torch.cat([cos for cos, _ in rows], dim=2), torch.cat([sin for _, sin in rows], dim=2)
+
+
+def _rope_host_tables(
+    inverse_frequency: torch.Tensor, allocated_context: int, cache_dir: Path | None
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """The BF16 ``[1, 1, allocated_context, 64]`` cos / sin host tables, row ``p`` exactly ``_host_rope(p)``."""
+
+    if cache_dir is None:
+        return _rope_rows_by_position(inverse_frequency, allocated_context)
+    path = Path(cache_dir) / f"rope-{_rope_table_cache_key(inverse_frequency, allocated_context)}.pt"
+    expected = (1, 1, allocated_context, QSA_ROPE_DIM)
+    try:
+        loaded = torch.load(path, weights_only=True) if path.is_file() else None
+    except Exception:  # noqa: BLE001 - an unreadable table is rebuilt
+        loaded = None
+    if (
+        isinstance(loaded, tuple)
+        and len(loaded) == 2
+        and all(
+            isinstance(t, torch.Tensor) and t.dtype == torch.bfloat16 and tuple(t.shape) == expected for t in loaded
+        )
+    ):
+        positions = sorted({0, 1, allocated_context // 2, allocated_context - 1})[:_ROPE_SPOT_CHECK_ROWS]
+        if all(
+            torch.equal(table[:, :, position : position + 1, :], row)
+            for position in positions
+            for table, row in zip(loaded, _host_rope(position, inverse_frequency))
+        ):
+            return loaded[0].contiguous(), loaded[1].contiguous()
+    hosts = _rope_rows_by_position(inverse_frequency, allocated_context)
+    staged = None
+    try:  # best effort: a table that cannot be stored is built again by the next start
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.NamedTemporaryFile(dir=path.parent, prefix=".rope-", suffix=".tmp", delete=False) as stream:
+            staged = stream.name
+            torch.save(hosts, stream)
+        os.replace(staged, path)
+        staged = None
+    except Exception:  # noqa: BLE001
+        pass
+    finally:
+        if staged is not None:
+            try:
+                os.unlink(staged)
+            except OSError:
+                pass
+    return hosts
+
+
 @dataclass
 class Qwen38TTNNRoPEInputs:
     """Task-owned replicated device RoPE tensors for one absolute position.
@@ -424,7 +548,13 @@ class Qwen38TTNNRoPETable:
 
     @classmethod
     def build(
-        cls, mesh_device, mesh_contract: Qwen38MeshContract, config: Qwen38Config, allocated_context: int
+        cls,
+        mesh_device,
+        mesh_contract: Qwen38MeshContract,
+        config: Qwen38Config,
+        allocated_context: int,
+        *,
+        cache_dir: Path | None = None,
     ) -> Qwen38TTNNRoPETable:
         mesh_contract.validate_mesh(mesh_device)
         _validate_exact_config(config)
@@ -435,10 +565,10 @@ class Qwen38TTNNRoPETable:
                 f"RoPE table context must be a tile multiple in (0,{MAX_CONTEXT}], got {allocated_context}"
             )
         inverse_frequency = _inverse_frequency(config)
-        # One _host_rope call per row: the batched torch.outer(arange, ...) path
-        # may differ from the per-position scalar path in the last bit.
-        rows = [_host_rope(position, inverse_frequency) for position in range(allocated_context)]
-        hosts = (torch.cat([cos for cos, _ in rows], dim=2), torch.cat([sin for _, sin in rows], dim=2))
+        # One _host_rope call per row (the batched torch.outer(arange, ...) path
+        # may differ from the per-position scalar path in the last bit), or the
+        # rows a previous start built that way (``_rope_host_tables``).
+        hosts = _rope_host_tables(inverse_frequency, allocated_context, cache_dir)
         tables: list[Any] = []
         try:
             for host in hosts:
@@ -1045,11 +1175,14 @@ class Qwen38TTNNTextModel:
         model_io: Qwen38TTNNModelIO,
         layers: Sequence[Qwen38TTNNDecoderLayer],
         final_mixer: Qwen38TTNNFinalMixer,
+        rope_cache_dir: str | os.PathLike[str] | None = None,
     ) -> None:
         _validate_exact_config(config)
         mesh_contract.validate_mesh(mesh_device)
         if mesh_device.arch() != ttnn.Arch.BLACKHOLE:
             raise ValueError("Qwen3.8 ordinary decode requires a Blackhole mesh")
+        # Where the RoPE host tables are kept between starts (``_rope_host_tables``); None builds them every time.
+        self.rope_cache_dir = None if rope_cache_dir is None else Path(rope_cache_dir)
         if not isinstance(model_io, Qwen38TTNNModelIO):
             raise TypeError("model_io must be the exact vocab-sharded Qwen38TTNNModelIO")
         if not isinstance(final_mixer, Qwen38TTNNFinalMixer):
@@ -2058,8 +2191,9 @@ class Qwen38TTNNTextModel:
                 raise ValueError(f"generic target state {layer_index} identity does not match its layer")
             layer.validate_generic_state(layer_state)
 
-    def allocate_generic_state(self) -> Qwen38TTNNTextModelGenericState:
-        """Allocate the device position and every layer's fixed-address generic state.
+    def allocate_generic_state(self, *, device_zeros: bool = False) -> Qwen38TTNNTextModelGenericState:
+        """Allocate the device position and every layer's fixed-address generic state (``device_zeros``: the QSA
+        caches zeroed on the device instead of uploaded host zeros).
 
         The first call also builds the model-lifetime generic constants: the
         resident RoPE tables and the QSA position constants.
@@ -2068,7 +2202,11 @@ class Qwen38TTNNTextModel:
         self._require_healthy()
         if self.rope_table is None:
             self.rope_table = Qwen38TTNNRoPETable.build(
-                self.mesh_device, self.mesh_contract, self.config, self.allocated_context
+                self.mesh_device,
+                self.mesh_contract,
+                self.config,
+                self.allocated_context,
+                cache_dir=getattr(self, "rope_cache_dir", None),
             )
         if self.qsa_position_constants is None:
             qsa = next(layer.attention for layer in self.layers if layer.layer_type is Qwen38TTNNLayerType.QSA)
@@ -2079,7 +2217,7 @@ class Qwen38TTNNTextModel:
         allocated: list[Qwen38TTNNDecoderLayerGenericState] = []
         try:
             for layer in self.layers:
-                allocated.append(layer.allocate_generic_state())
+                allocated.append(layer.allocate_generic_state(device_zeros=device_zeros))
             result = Qwen38TTNNTextModelGenericState(position, tuple(allocated), self._state_owner)
             self._validate_generic_state(result)
             return result
@@ -2301,6 +2439,38 @@ class Qwen38TTNNTextModel:
                 raise RuntimeError(f"HEAD/TAIL handoff {handoff.name}: actual {actual} vs expected {expected}")
             self.mesh_contract.validate_tensor(tensor, placement=TensorPlacement.HIDDEN_SHARDED, shard_dim=3)
 
+    def warm_layer_indices(self) -> tuple[int, ...]:
+        """:func:`warm_layer_indices` for this model's 48 layers (0, 1, 2, 3, 47 for the 3 GDN + 1 QSA pattern)."""
+
+        return warm_layer_indices(
+            [layer.layer_type for layer in self.layers], head_layers=GENERIC_HEAD_LAYERS, ple_layer=PLE_CHECKPOINT_LAYER
+        )
+
+    @contextmanager
+    def warm_layer_subset(self, layer_indices):
+        """Inside: the eager generic decode and chunk bodies run only ``layer_indices`` of the backbone (the others are
+        skipped: their state is not touched and the residual passes them unchanged).  For eager warm passes from a
+        state they reset or leave consistent; a capture refuses to start while a subset is active."""
+
+        indices = frozenset(int(index) for index in layer_indices)
+        if not indices or not all(0 <= index < BACKBONE_LAYERS for index in indices):
+            raise ValueError(f"warm layer subset must name backbone layers, got {sorted(indices)}")
+        previous = getattr(self, "_warm_layer_subset", None)
+        self._warm_layer_subset = indices
+        try:
+            yield indices
+        finally:
+            self._warm_layer_subset = previous
+
+    def _warm_skips(self, layer_index: int) -> bool:
+        subset = getattr(self, "_warm_layer_subset", None)
+        return subset is not None and layer_index not in subset
+
+    def _require_full_layers(self, operation: str) -> None:
+        subset = getattr(self, "_warm_layer_subset", None)
+        if subset is not None:
+            raise RuntimeError(f"{operation} records the whole body; a warm layer subset {sorted(subset)} is active")
+
     def forward_decode_generic_head(
         self,
         prepared: Qwen38TTNNPreparedDecodeInputs,
@@ -2319,6 +2489,8 @@ class Qwen38TTNNTextModel:
         try:
             residual = self._embed_residual_from_device_token(prepared.device_token)
             for layer_index in range(GENERIC_HEAD_LAYERS):
+                if self._warm_skips(layer_index):
+                    continue
                 layer, layer_state = self.layers[layer_index], state.layers[layer_index]
                 residual = layer.forward_decode_generic(
                     residual, layer_state, prepared_ple=None, rope=None, qsa_position=None
@@ -2373,6 +2545,8 @@ class Qwen38TTNNTextModel:
                 rope, qsa_position = self._position_derive(self, state)
             residual = head.residual
             for layer_index in range(GENERIC_HEAD_LAYERS, BACKBONE_LAYERS):
+                if self._warm_skips(layer_index):
+                    continue
                 layer, layer_state = self.layers[layer_index], state.layers[layer_index]
                 first_tail_layer = layer_index == GENERIC_HEAD_LAYERS
                 residual = layer.forward_decode_generic(
@@ -2473,6 +2647,8 @@ class Qwen38TTNNTextModel:
         before the error propagates (a synchronize inside an open capture is a
         TT_FATAL and the mesh close then hangs), then the process must exit.
         """
+
+        self._require_full_layers("capture_decode_generic")
 
         if phase_observer is not None and not callable(phase_observer):
             raise TypeError("capture phase observer must be callable")
@@ -3044,6 +3220,8 @@ class Qwen38TTNNTextModel:
                 chunk_state.token_row, feature_rows=chunk_state.feature_rows.tensor
             )
             for layer_index in range(BACKBONE_LAYERS):
+                if self._warm_skips(layer_index):
+                    continue
                 layer = self.layers[layer_index]
                 residual = layer.forward_chunk_generic(
                     residual,
@@ -3094,6 +3272,8 @@ class Qwen38TTNNTextModel:
         caller's no-host-I/O ``guard``.  Capture records without executing, so the device state is unchanged.
         ``gdn_step_anchor`` is baked into the trace: every replay commits the GDN state through the re-anchor.
         """
+
+        self._require_full_layers("capture_prefill_chunk")
 
         with ttnn.corruptible_allocation_scope(self.mesh_device):
             trace_id = ttnn.begin_trace_capture(self.mesh_device, cq_id=cq_id)
@@ -3194,7 +3374,11 @@ class Qwen38TTNNTextModel:
         lanes = require_lane_count(lanes, label="text-model lanes")
         if self.rope_table is None:
             self.rope_table = Qwen38TTNNRoPETable.build(
-                self.mesh_device, self.mesh_contract, self.config, self.allocated_context
+                self.mesh_device,
+                self.mesh_contract,
+                self.config,
+                self.allocated_context,
+                cache_dir=getattr(self, "rope_cache_dir", None),
             )
         qsa = next(layer.attention for layer in self.layers if layer.layer_type is Qwen38TTNNLayerType.QSA)
         if self.qsa_position_constants is None:
@@ -3538,6 +3722,8 @@ class Qwen38TTNNTextModel:
         row's residue and every GDN lane state's ring phase must be ``residue`` (the residue rule made concrete);
         capture records without executing, so the host bookkeeping advances as if the body ran while the device
         state is unchanged.  A body failure poisons this owner and leaves the capture open; the process must exit."""
+
+        self._require_full_layers("capture_decode_lanes")
 
         if phase_observer is not None and not callable(phase_observer):
             raise TypeError("capture phase observer must be callable")

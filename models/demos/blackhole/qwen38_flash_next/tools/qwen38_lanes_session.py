@@ -59,21 +59,20 @@ repeats the saving admission's arithmetic from the checkpoint on.
 from __future__ import annotations
 
 import itertools
+import os
 import time
 from dataclasses import dataclass, field, replace
 from typing import Any, Callable, Sequence
 
 import torch
-
-import ttnn
 from ttnn.unsafe_allocation_tracker import UnsafeAllocationTracker
 
+import ttnn
 from models.demos.blackhole.qwen38_flash_next.tools import resident_decode
 from models.demos.blackhole.qwen38_flash_next.tools.qwen38_chat_session import (
     CHUNK_PREFILL_MIN_ROWS,
     Qwen38PromptSnapshot,
 )
-from models.demos.blackhole.qwen38_flash_next.ttnn.contracts import CHUNK_ROWS, LONG_CHUNK_ROWS
 from models.demos.blackhole.qwen38_flash_next.tools.qwen38_lane_scheduler import (
     Qwen38LaneAdmitted,
     Qwen38LaneTicket,
@@ -81,10 +80,14 @@ from models.demos.blackhole.qwen38_flash_next.tools.qwen38_lane_scheduler import
 )
 from models.demos.blackhole.qwen38_flash_next.ttnn import gdn as gdn_module
 from models.demos.blackhole.qwen38_flash_next.ttnn import mtp_lanes, mtp_v2
+from models.demos.blackhole.qwen38_flash_next.ttnn.contracts import CHUNK_ROWS, LONG_CHUNK_ROWS
 from models.demos.blackhole.qwen38_flash_next.ttnn.lanes import (
+    LEGACY_PREPARE_ENV,
     Qwen38LaneLayout,
     Qwen38TTNNLanePager,
     Qwen38TTNNStateCheckpoints,
+    legacy_lane_prepare,
+    slice_owned,
 )
 from models.demos.blackhole.qwen38_flash_next.ttnn.layer import PLE_CHECKPOINT_LAYER
 
@@ -110,6 +113,10 @@ REUSE_PLANS = ("fresh", "captured", "restored", "resumed")
 # about 20 ms of chunk replays per 128 rows).
 CHECKPOINT_MIN_TOKENS = 512
 RESUME_MARGIN_TOKENS = 256
+
+
+# QWEN38_LANES_FULL_CHECKPOINT_WARM=1: the checkpoint warm-up round-trips every KV layer (the pre-change behaviour).
+FULL_CHECKPOINT_WARM_VARIABLE = "QWEN38_LANES_FULL_CHECKPOINT_WARM"
 
 
 class Qwen38LanesSessionError(RuntimeError):
@@ -215,6 +222,56 @@ def _device_rows(tensor) -> list[torch.Tensor]:
     return [ttnn.to_torch(local) for local in ttnn.get_device_tensors(tensor)]
 
 
+# The device-zero sample check (``prepare``, before the warm imports write the lanes): rows of the first QSA lane
+# state's caches read back at the start, the middle and the end, every device's bits zero.
+ZERO_CHECK_ROWS = 32
+
+
+def _zero_windows(tensor, rows: int) -> list[tuple[int, int]]:
+    """Row windows of ``tensor``'s dim 2 to sample: the first, a middle and the last ``rows`` (32-row aligned)."""
+
+    height = int(tensor.shape[2])
+    last = max(0, (height - rows) // ttnn.TILE_SIZE * ttnn.TILE_SIZE)
+    middle = (height // 2) // ttnn.TILE_SIZE * ttnn.TILE_SIZE
+    return sorted({(start, min(height, start + rows)) for start in (0, min(middle, last), last)})
+
+
+def _same_tensor(a, b) -> bool:
+    if a is b:
+        return True
+    ids = [getattr(t, "tensor_id", None) for t in (a, b)]
+    ids = [i() if callable(i) else i for i in ids]
+    return ids[0] is not None and ids[0] == ids[1]
+
+
+def _assert_device_zeros(label: str, tensor) -> int:
+    """Raise unless sampled windows of ``tensor`` read back all-zero bits on every device; returns the rows read.
+
+    Each window is an owned copy (``slice_owned``): ``ttnn.slice`` over the whole tensor returns its input (the
+    no-op path of ``slice.cpp``), and a 32-row staging tile or raw-key ring is one whole window, so releasing a
+    plain slice freed the lane state itself (the first QSA layer's, 2026-11-29: ``kv_pair_grouped tensor is not
+    device resident`` in the first verify pass)."""
+
+    shape = tuple(int(size) for size in tensor.shape)
+    read = 0
+    for start, end in _zero_windows(tensor, ZERO_CHECK_ROWS):
+        part = slice_owned(tensor, (0, 0, start, 0), (shape[0], shape[1], end, shape[3]))
+        if _same_tensor(part, tensor):
+            raise Qwen38LanesSessionError(f"{label}: the zero-check window aliases the tensor; it would be released")
+        try:
+            for device, local in enumerate(_device_rows(part)):
+                bits = local.view(torch.int16) if local.dtype == torch.bfloat16 else local.view(torch.int32)
+                if bool(bits.any()):
+                    raise Qwen38LanesSessionError(
+                        f"{label} rows [{start}, {end}) on device {device} are not zero after the device fill; "
+                        f"set {LEGACY_PREPARE_ENV}=1 to upload host zeros instead"
+                    )
+        finally:
+            ttnn.deallocate(part)
+        read += end - start
+    return read
+
+
 def _dram_view(mesh) -> dict[str, int]:
     view = ttnn.get_memory_view(mesh, ttnn.BufferType.DRAM)
     return {
@@ -271,6 +328,8 @@ class Qwen38LanesSession:
     dram: dict[str, dict[str, int]] = field(default_factory=dict)
     capture_ms: dict[str, float] = field(default_factory=dict)
     warmup_ms: dict[str, float] = field(default_factory=dict)
+    # How ``prepare`` allocated: lane-state zeros made on the device and direct host slots, or the legacy uploads.
+    allocation: str = ""
     program_cache_entries: dict[str, int] = field(default_factory=dict)
     closed: bool = False
 
@@ -320,22 +379,45 @@ class Qwen38LanesSession:
         self.backbone_pager = Qwen38TTNNLanePager(mesh, contract, backbone_layout)
         self.alignment_pager = Qwen38TTNNLanePager(mesh, contract, alignment_layout)
         ttnn.synchronize_device(mesh)
+        self.warmup_ms["pagers"] = (self.clock_ns() - started) / 1e6
         self.dram["after_pagers"] = _dram_view(mesh)
+        legacy = legacy_lane_prepare()
+        self.allocation = "legacy" if legacy else "device_zeros"
         if self.conversations:
             checkpoints_started = self.clock_ns()
             self._prepare_checkpoints(context)
             self.warmup_ms["checkpoints"] = (self.clock_ns() - checkpoints_started) / 1e6
+        states_started = self.clock_ns()
         self.verify = mtp_lanes.allocate_lane_verify_state(
             model,
             lanes=self.lanes,
             drafts=self.drafts,
             mtp_components=chain.mtp.components,
             positions=[0] * self.lanes,
+            device_zeros=not legacy,
         )
         self.draft = mtp_lanes.allocate_lane_draft_state(model, self.verify)
         ttnn.synchronize_device(mesh)
+        self.warmup_ms["states"] = (self.clock_ns() - states_started) / 1e6
         self.dram["after_states"] = _dram_view(mesh)
         self.warmup_ms["allocate"] = (self.clock_ns() - started) / 1e6
+        if not legacy:
+            # The device-filled zeros, sampled before anything writes the lanes (the imports below).
+            check_started = self.clock_ns()
+            qsa_state = next(
+                layer.attention_state
+                for layer in self.verify.layers
+                if hasattr(layer.attention_state, "packed_kv_cache")
+            )
+            for label, tensor in (
+                ("QSA lane packed KV cache", qsa_state.packed_kv_cache),
+                ("QSA lane compressed index cache", qsa_state.compressed_index_cache),
+                ("QSA lane KV staging", qsa_state.kv_staging),
+                ("QSA lane raw-key ring", qsa_state.raw_key_ring),
+            ):
+                _assert_device_zeros(label, tensor)
+            ttnn.synchronize_device(mesh)
+            self.warmup_ms["zero_check"] = (self.clock_ns() - check_started) / 1e6
         # -- the warm imports: the generic state as the warm pass left it, at four consecutive positions into every
         # lane, read on device as an admission reads it (every import chunk: an admission writes those below its
         # position)
@@ -430,9 +512,16 @@ class Qwen38LanesSession:
             watched["backbone recurrent[0]"] = self.backbone_pager.layout.recurrent[0]
         ttnn.synchronize_device(self.mesh)
         before = {label: _device_rows(tensor) for label, tensor in watched.items()}
+        # The KV round trip on layer 0 only: a chunk's slice and write programs are keyed by its rows and the cache's
+        # spec, which every layer of a uniform store shares, so the other layers compiled nothing new (the program
+        # cache after the prepare holds the same entries) while moving 13 times the bytes.  The packs still go whole,
+        # and the bitwise checks below read layer 0.  A store whose caches differ, or
+        # QWEN38_LANES_FULL_CHECKPOINT_WARM=1, round-trips every layer as before.
+        full = bool(os.environ.get(FULL_CHECKPOINT_WARM_VARIABLE))
         for store in (self.backbone_checkpoints, self.alignment_checkpoints):
-            store.save(0, context)
-            store.restore(0, context)
+            layers = None if full or not store.uniform_kv() else (0,)
+            store.save(0, context, layers=layers)
+            store.restore(0, context, layers=layers)
             store.release(0)
         ttnn.synchronize_device(self.mesh)
         for label, tensor in watched.items():
@@ -480,9 +569,9 @@ class Qwen38LanesSession:
         self.output = output
         ttnn.mark_corruptible(output.readback)
         ttnn.synchronize_device(mesh)
-        tracker = UnsafeAllocationTracker(mesh)
-        for trace_id in (*chain.trace_ids(), verify_id, commit_id, draft_id):
-            tracker.verify_before_replay(trace_id)
+        resident_decode.verify_traces_before_replay(
+            UnsafeAllocationTracker(mesh), (*chain.trace_ids(), verify_id, commit_id, draft_id)
+        )
         after = _dram_view(mesh)
         self.dram["after_captures"] = after
         entries = resident_decode.program_cache_count(mesh)
@@ -527,6 +616,7 @@ class Qwen38LanesSession:
             "traces": 0 if self.traces is None else 3,
             "capture_ms": dict(self.capture_ms),
             "warmup_ms": dict(self.warmup_ms),
+            "allocation": self.allocation,
             "program_cache_entries": dict(self.program_cache_entries),
             "dram": {name: dict(view) for name, view in self.dram.items()},
             "dram_growth_bytes_per_bank": None if "after_captures" not in self.dram else self.growth_bytes_per_bank(),

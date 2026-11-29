@@ -270,6 +270,7 @@ def test_builder_selects_async_only_for_proven_resident_expert_ownership(
     builder.mesh_contract = object()
     builder.component_cache_root = object()
     builder.provenance = mock.Mock(tt_metal_sha="a" * 40)
+    builder.dense_cache = mock.Mock(revision="a" * 40)  # the dense paths carry the content revision
     builder.tt_ccl = object()
     builder.collective_topology = object()
     builder.expert_residency = expert_residency

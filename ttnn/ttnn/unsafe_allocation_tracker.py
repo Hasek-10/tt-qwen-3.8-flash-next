@@ -46,8 +46,9 @@ class UnsafeAllocationTracker:
         This removes the buffer from unsafe-allocation tracking immediately.
         Returns the tensor's buffer_unique_id.
         """
-        import ttnn
         from ttnn._ttnn.operations.trace import remove_unsafe_tracked_id
+
+        import ttnn
 
         if not isinstance(tensor, ttnn.Tensor):
             raise TypeError(f"mark_corruptible expects a ttnn.Tensor, got {type(tensor).__name__}")
@@ -64,17 +65,19 @@ class UnsafeAllocationTracker:
         cls._tracebacks.pop(buf_id, None)
         return buf_id
 
-    def verify_before_replay(self, trace_id) -> None:
+    def verify_before_replay(self, trace_id, *, collect: bool = True) -> None:
         """
-        Call before execute_trace. Triggers GC, then checks for buffers that
-        are unsafe for this trace and still alive. Raises RuntimeError with
-        details if any are found.
+        Call before execute_trace. Triggers GC (unless ``collect`` is False: the
+        caller collected already, with no allocation since), then checks for
+        buffers that are unsafe for this trace and still alive. Raises
+        RuntimeError with details if any are found.
 
         Reports allocation context (op name + compile args) and Python-side referrers.
         """
         from ttnn._ttnn.operations.trace import drain_retired_traceback_ids, get_unsafe_tracked_ids
 
-        gc.collect()
+        if collect:
+            gc.collect()
 
         # get_unsafe_tracked_ids returns dict[int, str] mapping buffer_id -> allocation context
         live_unsafe_map = get_unsafe_tracked_ids(self.mesh_device, trace_id)
@@ -113,6 +116,17 @@ class UnsafeAllocationTracker:
             "tensors, or ensure temporary tensors are freed before replay."
         )
         raise RuntimeError("".join(parts))
+
+    def verify_all_before_replay(self, trace_ids) -> None:
+        """
+        verify_before_replay for several traces with one GC first. The checks
+        allocate nothing, so a collection before each of them finds nothing the
+        first one did not; a full collection of a large heap costs about 0.1 s.
+        """
+        trace_ids = list(trace_ids)
+        gc.collect()
+        for trace_id in trace_ids:
+            self.verify_before_replay(trace_id, collect=False)
 
     @staticmethod
     def _find_python_referrers(live_unsafe: set[int]) -> str:
