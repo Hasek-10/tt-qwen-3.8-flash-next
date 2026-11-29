@@ -914,6 +914,9 @@ class Qwen38TTNNBuilder:
         self.component_cache_root = component_cache_root
         self.bf4_cache = bf4_cache
         self.io_cache = Qwen38IOCache(io_cache_root, io_identity, mesh_contract)
+        # The model I/O artifacts hash on a small pool from here, while the BF4 inventory and the first dense loads
+        # run; the target build's model I/O step then waits only for what is still hashing (QWEN38_IO_BACKGROUND_VERIFY).
+        self.io_cache.start_background_verification()
         self._dense_cache_roots = (component_cache_root, io_cache_root)
         if expert_residency == "resident":
             self.expert_streamer = Qwen38BF4ResidentSet(bf4_cache, mesh_device)

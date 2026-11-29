@@ -44,7 +44,9 @@ import hashlib
 import json
 import os
 import tempfile
+import threading
 import time
+from concurrent.futures import Future, ThreadPoolExecutor
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
@@ -80,6 +82,7 @@ from models.demos.blackhole.qwen38_flash_next.ttnn.decode_matmul import (
     validate_dram_sharded_weight,
 )
 from models.tt_transformers.tt.ccl import tt_all_reduce
+from ttnn import parallel_load
 
 TP_AXIS = 1
 TP_SIZE = 4
@@ -175,6 +178,51 @@ def _sha256(path: Path, chunk_size: int = 8 << 20) -> str:
         while chunk := stream.read(chunk_size):
             digest.update(chunk)
     return digest.hexdigest()
+
+
+# The model I/O artifacts (the 1.27 GB embedding and the LM-head chunks, about 1.9 GB) were hashed one after another on
+# the main thread at the start of the target build, before any layer: about 1.2 s of a warm start's critical path
+# (2026-11-29).  The builder now starts their verification on a small pool when it constructs the cache, alongside the
+# BF4 inventory; ``_artifact`` takes a background digest only when it equals the manifest's and the file is the exact
+# one that was hashed (same device, inode, size, mtime and ctime), and otherwise checks synchronously as before.
+IO_BACKGROUND_VERIFY_VARIABLE = "QWEN38_IO_BACKGROUND_VERIFY"
+IO_BACKGROUND_VERIFY_WORKERS = 4
+_IO_HASH_CHUNK_BYTES = 1 << 20  # one reused 1 MiB buffer per read keeps the copy in L2 (ttnn/bf4.py HASH_CHUNK_BYTES)
+
+
+def io_background_verification_enabled(environ=None) -> bool:
+    """``QWEN38_IO_BACKGROUND_VERIFY``: unset, empty or ``1`` = on, ``0`` = the synchronous check; refuses others."""
+
+    value = (os.environ if environ is None else environ).get(IO_BACKGROUND_VERIFY_VARIABLE, "")
+    if value in ("", "1"):
+        return True
+    if value == "0":
+        return False
+    raise ValueError(f"{IO_BACKGROUND_VERIFY_VARIABLE} must be 0 or 1, got {value!r}")
+
+
+def _file_signature(status: os.stat_result) -> tuple[int, int, int, int, int]:
+    return (status.st_dev, status.st_ino, status.st_size, status.st_mtime_ns, status.st_ctime_ns)
+
+
+def _hash_with_signature(path: Path) -> tuple[str, tuple[int, int, int, int, int]] | None:
+    """SHA-256 of ``path`` and the signature of the file it read; ``None`` when the file changed while hashing."""
+
+    descriptor = os.open(path, os.O_RDONLY | os.O_CLOEXEC | os.O_NOFOLLOW)
+    try:
+        before = _file_signature(os.fstat(descriptor))
+        digest = hashlib.sha256()
+        view = memoryview(bytearray(_IO_HASH_CHUNK_BYTES))
+        offset = 0
+        while count := os.preadv(descriptor, [view], offset):
+            digest.update(view[:count])
+            offset += count
+        after = _file_signature(os.fstat(descriptor))
+    finally:
+        os.close(descriptor)
+    if before != after:
+        return None
+    return digest.hexdigest(), before
 
 
 def _is_sha256(value: str) -> bool:
@@ -916,6 +964,85 @@ class Qwen38IOCache:
         self.root = Path(root).resolve() / identity.key
         self.manifest_path = self.root / "manifest.json"
         self.lock_path = self.root / ".conversion.lock"
+        self._background: dict[str, Future] = {}
+        self._background_executor: ThreadPoolExecutor | None = None
+        self._background_lock = threading.Lock()
+
+    def start_background_verification(self, *, workers: int = IO_BACKGROUND_VERIFY_WORKERS) -> int:
+        """Queue the SHA-256 of every artifact the manifest records, largest first; returns how many were queued.
+
+        Nothing is trusted from here: ``_artifact`` still parses the manifest and checks each record, and takes a
+        background digest only for the exact file that was hashed.  An unreadable manifest queues nothing (the
+        ordinary path raises its error when an artifact is requested)."""
+
+        if not io_background_verification_enabled():
+            return 0
+        try:
+            document = self._read_manifest()
+        except (OSError, ValueError, RuntimeError):
+            return 0
+        if document is None:
+            return 0
+        queued = []
+        for name, raw in document["artifacts"].items():
+            try:
+                path = (self.root / raw["relative_path"]).resolve()
+                size = int(raw["bytes"])
+            except (KeyError, TypeError, ValueError, OSError):
+                continue
+            if path.parent == self.root and name not in self._background:
+                queued.append((size, name, path))
+        if not queued:
+            return 0
+        with self._background_lock:
+            if self._background_executor is None:
+                self._background_executor = ThreadPoolExecutor(
+                    max_workers=max(1, min(workers, len(queued))), thread_name_prefix="qwen38-io-verify"
+                )
+                # A start that fails elsewhere should not hash the rest of the cache before the interpreter exits
+                # (as ttnn/bf4_background.py; threading's exit hooks run after this one is registered).
+                register = getattr(threading, "_register_atexit", None)
+                if register is not None:
+                    register(self.cancel_background_verification)
+            for _size, name, path in sorted(queued, key=lambda item: -item[0]):
+                self._background[name] = self._background_executor.submit(self._verify_in_background, path)
+        return len(queued)
+
+    @staticmethod
+    def _verify_in_background(path: Path):
+        start = time.perf_counter()
+        result = _hash_with_signature(path)
+        parallel_load.TIMELINE.add("io_verify", time.perf_counter() - start, 0 if result is None else result[1][2])
+        return result
+
+    def cancel_background_verification(self) -> None:
+        with self._background_lock:
+            executor, self._background_executor = self._background_executor, None
+        if executor is not None:
+            executor.shutdown(wait=False, cancel_futures=True)
+
+    def _background_digest_matches(self, name: str, path: Path, artifact: "_IOArtifact") -> bool:
+        """Whether ``name``'s background digest vouches for ``path``: the manifest's digest and byte count, of the
+        file now at ``path``.  Any doubt (no result, an error, a changed file) returns False: the caller hashes."""
+
+        future = self._background.pop(name, None)
+        if future is None:
+            return False
+        start = time.perf_counter()
+        try:
+            result = future.result()
+        except Exception:  # noqa: BLE001 - the synchronous check below reports the artifact's own error
+            return False
+        finally:
+            parallel_load.TIMELINE.add("io_verify_wait", time.perf_counter() - start)
+        if result is None:
+            return False
+        digest, signature = result
+        try:
+            current = _file_signature(os.stat(path, follow_symlinks=False))
+        except OSError:
+            return False
+        return current == signature and signature[2] == artifact.bytes and digest == artifact.sha256
 
     def _read_manifest(self) -> dict[str, Any] | None:
         if not self.manifest_path.exists():
@@ -946,6 +1073,8 @@ class Qwen38IOCache:
         path = (self.root / artifact.relative_path).resolve()
         if path.parent != self.root or artifact.name != name:
             raise RuntimeError(f"model I/O cache artifact path/name is invalid for {name}")
+        if self._background_digest_matches(name, path, artifact):
+            return artifact
         if not path.is_file() or path.stat().st_size != artifact.bytes or _sha256(path) != artifact.sha256:
             raise RuntimeError(f"model I/O cache artifact failed size/hash verification: {path}")
         return artifact
