@@ -87,6 +87,7 @@ from models.demos.blackhole.qwen38_flash_next.ttnn.lanes import (
     Qwen38TTNNLanePager,
     Qwen38TTNNStateCheckpoints,
     legacy_lane_prepare,
+    slice_owned,
 )
 from models.demos.blackhole.qwen38_flash_next.ttnn.layer import PLE_CHECKPOINT_LAYER
 
@@ -231,13 +232,28 @@ def _zero_windows(tensor, rows: int) -> list[tuple[int, int]]:
     return sorted({(start, min(height, start + rows)) for start in (0, min(middle, last), last)})
 
 
+def _same_tensor(a, b) -> bool:
+    if a is b:
+        return True
+    ids = [getattr(t, "tensor_id", None) for t in (a, b)]
+    ids = [i() if callable(i) else i for i in ids]
+    return ids[0] is not None and ids[0] == ids[1]
+
+
 def _assert_device_zeros(label: str, tensor) -> int:
-    """Raise unless sampled windows of ``tensor`` read back all-zero bits on every device; returns the rows read."""
+    """Raise unless sampled windows of ``tensor`` read back all-zero bits on every device; returns the rows read.
+
+    Each window is an owned copy (``slice_owned``): ``ttnn.slice`` over the whole tensor returns its input (the
+    no-op path of ``slice.cpp``), and a 32-row staging tile or raw-key ring is one whole window, so releasing a
+    plain slice freed the lane state itself (the first QSA layer's, 2026-11-29: ``kv_pair_grouped tensor is not
+    device resident`` in the first verify pass)."""
 
     shape = tuple(int(size) for size in tensor.shape)
     read = 0
     for start, end in _zero_windows(tensor, ZERO_CHECK_ROWS):
-        part = ttnn.slice(tensor, (0, 0, start, 0), (shape[0], shape[1], end, shape[3]))
+        part = slice_owned(tensor, (0, 0, start, 0), (shape[0], shape[1], end, shape[3]))
+        if _same_tensor(part, tensor):
+            raise Qwen38LanesSessionError(f"{label}: the zero-check window aliases the tensor; it would be released")
         try:
             for device, local in enumerate(_device_rows(part)):
                 bits = local.view(torch.int16) if local.dtype == torch.bfloat16 else local.view(torch.int32)

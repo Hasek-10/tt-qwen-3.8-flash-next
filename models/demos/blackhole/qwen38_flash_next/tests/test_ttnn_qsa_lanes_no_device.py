@@ -838,6 +838,70 @@ def test_device_zero_lane_state_matches_the_uploaded_zeros(fake, monkeypatch, la
         qsa.release_lane_state(state)
 
 
+class _ContractMesh:
+    """What ``Qwen38MeshContract.validate_mesh`` reads off an opened mesh."""
+
+    shape = (1, TP)
+
+    def get_num_devices(self):
+        return TP
+
+    def get_device_ids(self):
+        return [0, 1, 2, 3]
+
+
+@pytest.mark.parametrize("device_zeros", (False, True), ids=("uploaded-zeros", "device-zeros"))
+def test_lane_states_pass_the_real_mesh_contract_through_the_zero_check(fake, monkeypatch, device_zeros) -> None:
+    """Every QSA lane cache and verify row of either allocation path passes the real ``Qwen38MeshContract``
+    (device resident, the (1, 4) distribution, the coordinates, the placements, the pair-grouped shard dim), and
+    still does after the lanes prepare's device-zero check reads it under a faithful ``ttnn.slice`` (the whole
+    tensor returns its input; a released tensor reports no device): the check never frees what it samples."""
+
+    from models.demos.blackhole.qwen38_flash_next.tools import qwen38_lanes_session as session_module
+    from models.demos.blackhole.qwen38_flash_next.ttnn import lanes as lanes_module
+
+    layer = _Layer()
+    qsa = layer.qsa
+    mesh = _ContractMesh()
+    monkeypatch.setattr(FakeTensor, "device", lambda self: mesh if self.alive else None)
+    qsa.mesh_contract = contracts_module.Qwen38MeshContract(physical_ids=(0, 1, 2, 3))
+
+    def allocate_on_device(shape, dtype, layout, mesh_device, memory_config):
+        return FakeTensor([torch.full(tuple(shape), float("nan"), dtype=dtype.torch) for _ in range(TP)], dtype, layout)
+
+    def slice_(tensor, start, end, *, memory_config=None, output_tensor=None):
+        if output_tensor is None and all(v == 0 for v in start) and tuple(end) == tensor.shape:
+            return tensor  # slice.cpp's no-op path
+        return step4._slice(tensor, start, end, memory_config=memory_config, output_tensor=output_tensor)
+
+    monkeypatch.setattr(fake, "allocate_tensor_on_device", allocate_on_device, raising=False)
+    monkeypatch.setattr(fake, "Shape", tuple, raising=False)
+    monkeypatch.setattr(fake, "slice", slice_)
+    monkeypatch.setattr(
+        fake,
+        "clone",
+        lambda t, memory_config=None: FakeTensor([x.clone() for x in t.locals], t.dtype, t.layout),
+        raising=False,
+    )
+    monkeypatch.setattr(session_module, "ttnn", fake)
+    monkeypatch.setattr(lanes_module, "ttnn", fake)
+    state = qsa.allocate_lane_state(2, kv_scratch_rows=2 * CACHE_WRITE_ROWS, device_zeros=device_zeros)
+    rows = qsa.allocate_lane_verify_state(2, device_zeros=device_zeros)
+    qsa._validate_lane_state(state)
+    qsa._validate_lane_verify_state(rows)
+    for label, tensor in (
+        ("QSA lane packed KV cache", state.packed_kv_cache),
+        ("QSA lane compressed index cache", state.compressed_index_cache),
+        ("QSA lane KV staging", state.kv_staging),
+        ("QSA lane raw-key ring", state.raw_key_ring),
+    ):
+        session_module._assert_device_zeros(label, tensor)
+    qsa._validate_lane_state(state)  # what the first verify pass and the release check
+    qsa._validate_lane_verify_state(rows)
+    qsa.release_lane_verify_state(rows)
+    qsa.release_lane_state(state)
+
+
 def test_lane_state_contract_allocates_the_layout_and_refuses_foreign_states(fake) -> None:
     layer = _Layer()
     qsa = layer.qsa

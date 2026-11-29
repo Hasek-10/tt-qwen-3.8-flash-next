@@ -70,18 +70,48 @@ def test_zero_windows_sample_the_start_the_middle_and_the_end(height, windows) -
     assert session_module._zero_windows(tensor, session_module.ZERO_CHECK_ROWS) == windows
 
 
+class _Device:
+    """A device tensor over one host tensor: ``device()`` is None once released, as for a freed buffer."""
+
+    def __init__(self, host: torch.Tensor) -> None:
+        self.host, self.alive = host, True
+
+    @property
+    def shape(self):
+        return tuple(self.host.shape)
+
+    def device(self):
+        return "mesh" if self.alive else None
+
+
 def _fake_slicing(monkeypatch, host: torch.Tensor):
-    """``ttnn.slice`` / ``deallocate`` over one host tensor, ``_device_rows`` the four devices' copies of a slice."""
+    """``ttnn.slice`` as ``slice.cpp`` does it (the whole tensor returns its INPUT; a window is a copy), ``clone``,
+    ``deallocate`` (frees: the tensor's ``device()`` becomes None), for both the session and ``lanes.slice_owned``;
+    ``_device_rows`` the four devices' copies of a window."""
 
     released = []
+
+    def slice_(tensor, start, end, memory_config=None):
+        if all(v == 0 for v in start) and tuple(end) == tensor.shape:
+            return tensor  # the no-op path
+        return _Device(tensor.host[tuple(slice(a, b) for a, b in zip(start, end))].clone())
+
+    def deallocate(part):
+        assert part.alive, "double deallocation"
+        part.alive = False
+        released.append(part.shape)
+
     fake = SimpleNamespace(
         TILE_SIZE=32,
-        slice=lambda tensor, start, end: host[tuple(slice(a, b) for a, b in zip(start, end))],
-        deallocate=lambda part: released.append(tuple(part.shape)),
+        DRAM_MEMORY_CONFIG="DRAM",
+        slice=slice_,
+        clone=lambda tensor, memory_config=None: _Device(tensor.host.clone()),
+        deallocate=deallocate,
     )
     monkeypatch.setattr(session_module, "ttnn", fake)
-    monkeypatch.setattr(session_module, "_device_rows", lambda part: [part.clone() for _ in range(4)])
-    return SimpleNamespace(shape=tuple(host.shape)), released
+    monkeypatch.setattr(lanes_module, "ttnn", fake)
+    monkeypatch.setattr(session_module, "_device_rows", lambda part: [part.host.clone() for _ in range(4)])
+    return _Device(host), released
 
 
 def test_device_zero_check_passes_zeros_and_names_the_switch_on_a_stale_byte(monkeypatch) -> None:
@@ -93,3 +123,15 @@ def test_device_zero_check_passes_zeros_and_names_the_switch_on_a_stale_byte(mon
     with pytest.raises(session_module.Qwen38LanesSessionError, match="QWEN38_LANES_LEGACY_PREPARE=1"):
         session_module._assert_device_zeros("QSA lane packed KV cache", tensor)
     assert len(released) == 6  # the failing window is released too
+    assert tensor.alive and tensor.device() is not None  # never the sampled tensor itself
+
+
+@pytest.mark.parametrize("shape", ((1, 6, 32, 512), (1, 6, 32, 128), (1, 1, 30, 512)))
+def test_device_zero_check_never_releases_a_whole_window_tensor(monkeypatch, shape) -> None:
+    """A staging tile or raw-key ring (32 rows: one window is the whole tensor) is read through an owned copy;
+    the lane state stays device resident (the first verify pass found layer 3's staging freed, 2026-11-29)."""
+
+    tensor, released = _fake_slicing(monkeypatch, torch.zeros(shape, dtype=torch.bfloat16))
+    assert session_module._assert_device_zeros("QSA lane KV staging", tensor) == shape[2]
+    assert released == [shape]  # the clone
+    assert tensor.alive and tensor.device() is not None
