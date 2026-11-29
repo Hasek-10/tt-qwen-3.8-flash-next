@@ -196,6 +196,15 @@ export TMPDIR="$run_dir/tmp"
 export PYTHONPATH="$REPO_ROOT${PYTHONPATH:+:$PYTHONPATH}"
 export PYTHONNOUSERSITE=1 PYTHONDONTWRITEBYTECODE=1
 export OMP_NUM_THREADS="${OMP_NUM_THREADS:-4}"
+# glibc malloc tunables for tt-metal's host side: a larger per-thread cache, and freed memory kept rather than trimmed and
+# unmapped (a frame-pointer profile of a warm start put about 2 s of the warm-up in malloc/free and 1.5 s in page faults
+# and unmaps; with these, 1.3 s less from the first phase marker to READY, two starts each way alternating, 2026-11-29).
+# The process keeps the memory it frees.  An existing GLIBC_TUNABLES is kept; QWEN38_MALLOC_TUNABLES=0 runs with
+# glibc's defaults.
+QWEN38_MALLOC_TUNABLES_VALUE=glibc.malloc.tcache_count=1024:glibc.malloc.trim_threshold=4294967296:glibc.malloc.mmap_threshold=33554432:glibc.malloc.top_pad=67108864
+if [[ "${QWEN38_MALLOC_TUNABLES:-1}" != 0 && -z "${GLIBC_TUNABLES:-}" ]]; then
+    export GLIBC_TUNABLES="$QWEN38_MALLOC_TUNABLES_VALUE"
+fi
 
 # the BF4 expert cache is keyed by the build identity inside; one root serves every allocated context
 args=(
@@ -247,6 +256,7 @@ fi
 printf 'run_qwen38_chat_server: checkout %s (%s) head %s%s\n' "$REPO_ROOT" "$(git -C "$REPO_ROOT" rev-parse --abbrev-ref HEAD 2>/dev/null)" "$head" "$([[ "$dirty" == 0 ]] || printf ' (%s modified files)' "$dirty")" >&2
 printf 'run_qwen38_chat_server: python %s, ttnn extension %s\n' "$python" "$extension" >&2
 printf 'run_qwen38_chat_server: profile %s devices %s context %s run %s\n' "$hardware_profile" "$visible_devices" "$allocated_context" "$run_dir" >&2
+printf 'run_qwen38_chat_server: GLIBC_TUNABLES=%s\n' "${GLIBC_TUNABLES:-(unset: glibc defaults)}" >&2
 [[ -z "${QWEN38_DENSE_WEIGHT_DTYPE:-}" ]] || printf 'run_qwen38_chat_server: QWEN38_DENSE_WEIGHT_DTYPE=%s (resident dense matmul weights; default bf8, bf16 = the previous production format)\n' "$QWEN38_DENSE_WEIGHT_DTYPE" >&2
 if [[ -n "$serve_seconds" ]]; then
     exec timeout --signal=TERM "$serve_seconds" "$python" "$SERVER" "${args[@]}"

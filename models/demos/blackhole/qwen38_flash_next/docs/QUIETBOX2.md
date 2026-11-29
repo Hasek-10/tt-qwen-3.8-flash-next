@@ -164,6 +164,14 @@ without any metadata moving, such as a device-level bit flip; the trust window b
 record reports the mode and how many artifacts were trusted or hashed. `QWEN38_VERIFY_MODE=full` hashes everything
 on every start; `QWEN38_VERIFY_TRUST_HOURS` sets the window.
 
+### glibc malloc tunables
+
+`run_qwen38_chat_server.sh` exports `GLIBC_TUNABLES=glibc.malloc.tcache_count=1024:glibc.malloc.trim_threshold=4294967296:glibc.malloc.mmap_threshold=33554432:glibc.malloc.top_pad=67108864`
+unless `GLIBC_TUNABLES` is already set: a larger per-thread allocation cache, and freed memory kept rather than
+trimmed and unmapped. A warm start reaches READY about 1.3 s sooner from its first phase marker (two starts each
+way, alternating, 2026-11-29); the cost is that the process keeps the memory it frees. The launcher prints the value
+it runs with. `QWEN38_MALLOC_TUNABLES=0` runs with glibc's defaults.
+
 ## Known issues on the QuietBox 2
 
 - **A start right after `tt-smi -r` can fail at the mesh open** with `MMIO per-op timeout: 4B load took 220641 us`:
