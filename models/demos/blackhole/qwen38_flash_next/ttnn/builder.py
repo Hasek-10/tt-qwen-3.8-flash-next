@@ -37,7 +37,6 @@ from pathlib import Path
 from typing import Any, Literal, Sequence
 
 import ttnn
-from ttnn import parallel_load
 from models.demos.blackhole.qwen38_flash_next.checkpoint import (
     CHECKPOINT_FILE_MANIFEST_SHA256,
     INDEX_SHA256,
@@ -55,12 +54,8 @@ from models.demos.blackhole.qwen38_flash_next.ttnn.bf4 import (
     bf4_converter_source_identity,
     qualify_live_bf4_ring,
 )
+from models.demos.blackhole.qwen38_flash_next.ttnn.bf4_background import Qwen38BF4BackgroundCache
 from models.demos.blackhole.qwen38_flash_next.ttnn.contracts import MESH_SHAPE, Qwen38MeshContract, is_slab_rows
-from models.demos.blackhole.qwen38_flash_next.ttnn.dense_cache import (
-    DenseCacheIdentity,
-    dense_cache_root_key,
-    resolve_dense_cache_identity,
-)
 from models.demos.blackhole.qwen38_flash_next.ttnn.decode_matmul import (  # noqa: E402  (the placement source, READY)
     TWO_READER_QUALIFIED_DTYPES,
     DenseWeightPlan,
@@ -70,6 +65,11 @@ from models.demos.blackhole.qwen38_flash_next.ttnn.decode_matmul import (  # noq
     dense_dtype_tag,
     qualify_decode_dram_workers,
     validate_decode_dram_workers,
+)
+from models.demos.blackhole.qwen38_flash_next.ttnn.dense_cache import (
+    DenseCacheIdentity,
+    dense_cache_root_key,
+    resolve_dense_cache_identity,
 )
 from models.demos.blackhole.qwen38_flash_next.ttnn.embedding import (
     PINNED_CHECKPOINT_REVISION,
@@ -114,6 +114,7 @@ from models.demos.blackhole.qwen38_flash_next.ttnn.qsa import (
 )
 from models.demos.blackhole.qwen38_flash_next.ttnn.vision_residency import VISION_ROW_BUCKETS, Qwen38VisionResidency
 from models.tt_transformers.tt.ccl import TT_CCL
+from ttnn import parallel_load
 
 TP_SIZE = 4
 BACKBONE_LAYERS = 48
@@ -876,7 +877,8 @@ class Qwen38TTNNBuilder:
             ring_size=len(ring_order),
             dram_bank_ring_order=ring_order,
         )
-        bf4_cache = Qwen38BF4Cache(routed_cache_root, bf4_identity, mesh_contract)
+        # verifies in the background when the inventory asks it to (ttnn/bf4_background.py); otherwise the base cache
+        bf4_cache = Qwen38BF4BackgroundCache(routed_cache_root, bf4_identity, mesh_contract)
         io_identity = Qwen38IOCacheIdentity(
             checkpoint_revision=provenance.checkpoint_revision,
             checkpoint_config_sha256=provenance.checkpoint_config_sha256,
@@ -963,6 +965,9 @@ class Qwen38TTNNBuilder:
         return self.vision_residency
 
     def _close_resident_after_build_failure(self, operation: str, primary_error: BaseException) -> None:
+        cancel = getattr(self.bf4_cache, "cancel_background_verification", None)
+        if cancel is not None:
+            cancel()
         owner = self.expert_streamer
         if not isinstance(owner, Qwen38BF4ResidentSet):
             return
@@ -1387,10 +1392,20 @@ class Qwen38TTNNBuilder:
             [path for root in getattr(self, "_dense_cache_roots", ()) for path in parallel_load.iter_files(root)],
             timeline=parallel_load.TIMELINE,
         )
+        # With the BF4 layers verifying in the background (ttnn/bf4_background.py), the dense components build
+        # while they hash; a failed verification stops the build between layers, the resident preload waits for each
+        # layer's verification, and every verification has finished before this method returns.
+        background = getattr(self.bf4_cache, "background_verification_active", lambda: False)()
+        check_background = getattr(self.bf4_cache, "raise_background_failure", lambda: None)
         try:
-            self.require_complete_backbone_bf4()
+            if not background:
+                self.require_complete_backbone_bf4()
             model_io = self._build_model_io()
-            layers = tuple(self._build_backbone_layer(spec) for spec in BACKBONE_PLAN)
+            built_layers = []
+            for spec in BACKBONE_PLAN:
+                check_background()
+                built_layers.append(self._build_backbone_layer(spec))
+            layers = tuple(built_layers)
             if len(layers) != BACKBONE_LAYERS or any(layer.layer_index != slot for slot, layer in enumerate(layers)):
                 raise RuntimeError("constructed target layer tuple is not the exact ordered 48-layer stack")
             if any(layer.expert_streamer is not self.expert_streamer for layer in layers):
@@ -1398,10 +1413,15 @@ class Qwen38TTNNBuilder:
             if tuple(index for index, layer in enumerate(layers) if layer.ple is not None) != (PLE_LAYER,):
                 raise RuntimeError("constructed target does not place PLE only at checkpoint layer 1")
             final_mixer = self._build_final_mixer(namespace="backbone")
+            check_background()
             if self.expert_residency == "resident":
                 if not isinstance(self.expert_streamer, Qwen38BF4ResidentSet):
                     raise RuntimeError("resident builder did not retain the exact BF4 resident owner")
                 self.expert_streamer.preload_backbone()
+            if background:
+                # every started verification (the MTP layer's too) before the target is published or READY
+                self.bf4_cache.wait_background_verification()
+                self.require_complete_backbone_bf4()
             self._attach_prefill_dense_weights(layers)
             result = Qwen38TTNNTargetComponents(
                 identity=self.identity,

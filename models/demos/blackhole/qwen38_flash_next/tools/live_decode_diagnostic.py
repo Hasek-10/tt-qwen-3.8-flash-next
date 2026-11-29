@@ -780,7 +780,9 @@ class Qwen38LiveDecodeConstruction:
 def missing_bf4_layers(builder: Qwen38TTNNBuilder) -> tuple[tuple[str, int], ...]:
     """The slots the builder's BF4 cache does not hold yet; every present record is SHA-256 verified.
 
-    This is a start's first full verification, so the hashing cost lands here: the builder's later
+    A cache with ``background_inventory`` (ttnn/bf4_background.py) reads only its manifest here and verifies every
+    layer in the background while the dense weights build; the target build waits for all of them before it returns.
+    Otherwise this is a start's first full verification, so the hashing cost lands here: the builder's later
     ``require_bf4_layers`` and each ``load_layer`` reuse that session trust while the files' stat signatures hold.
     The production cache hashes the slots on the ``ttnn.parallel_load`` pool (``verify_layers``: every artifact is
     still hashed, only the waiting overlaps; ``TT_PARALLEL_LOAD=0`` verifies serially).  A cache without
@@ -788,6 +790,14 @@ def missing_bf4_layers(builder: Qwen38TTNNBuilder) -> tuple[tuple[str, int], ...
     """
 
     cache = builder.bf4_cache
+    # A cache that verifies in the background (ttnn/bf4_background.py) reads only its manifest here and starts hashing
+    # every layer while the dense weights build; it answers None when the ordinary hashing inventory must run instead
+    # (switched off, or a layer is missing and about to be staged).
+    background_inventory = getattr(cache, "background_inventory", None)
+    if background_inventory is not None:
+        missing = background_inventory(EXPECTED_SLOTS)
+        if missing is not None:
+            return tuple(missing)
     verify_layers = getattr(cache, "verify_layers", None)
     if verify_layers is None:
         records = tuple(cache.verify_layer(*slot) for slot in EXPECTED_SLOTS)
