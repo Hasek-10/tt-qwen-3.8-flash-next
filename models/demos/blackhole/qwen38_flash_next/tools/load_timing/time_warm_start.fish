@@ -7,6 +7,8 @@
 #   Q38_CACHE_ROOT   default /data/qwen38-cache
 #   Q38_CHECKPOINT   default /data/Qwen3.8-Flash-Next
 #   Q38_TIMING_DIR   default $Q38_CACHE_ROOT/load-timing
+#   Q38_ACCEPTANCE   1 adds --acceptance --require-json-96 (the startup replays, about 38 s); off by default, as
+#                    in docs/QUIETBOX2.md
 #   TT_PARALLEL_LOAD, TT_PARALLEL_LOAD_WORKERS, TT_PARALLEL_LOAD_LOOKAHEAD, TT_PARALLEL_LOAD_PREFETCH_BYTES pass through.
 # --cold drops the Linux page cache first (asks for sudo), so the disk is measured rather than RAM.
 # Before each start, reset_if_needed.py resets the boards only when the last run did not stop cleanly
@@ -88,9 +90,11 @@ else
 end
 
 # The flags of docs/QUIETBOX2.md, on a private port so a client never reaches this run.
+set -l acceptance
+test "$Q38_ACCEPTANCE" = 1; and set acceptance --acceptance --require-json-96
 set -l flags --profile qb2 --host 127.0.0.1 --port 8011 --allocated-context 65536 \
     --mtp 4 --lanes 6 --prefill-slab 2048 --lanes-prefix-reuse --lanes-conversations 20 \
-    --checkpoint $Q38_CHECKPOINT --cache-root $Q38_CACHE_ROOT --acceptance --require-json-96 $extra
+    --checkpoint $Q38_CHECKPOINT --cache-root $Q38_CACHE_ROOT $acceptance $extra
 
 set -l log $Q38_TIMING_DIR/$label.log
 echo "[$label] TT_PARALLEL_LOAD="(set -q TT_PARALLEL_LOAD; and echo $TT_PARALLEL_LOAD; or echo "1 (default)")" log: $log"
