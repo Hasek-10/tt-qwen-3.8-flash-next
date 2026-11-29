@@ -485,6 +485,8 @@ class Qwen38VisionResidency:
             "prewarm_mode": self.prewarm_mode,
             "prewarm_blocks": self.prewarm_blocks,
             "prewarm_program_cache_entries": self.prewarm_program_cache_entries,
+            # Where the prewarm's zero images were made (``ttnn/vision.py`` ``QWEN38_VISION_PREWARM_INPUTS``).
+            "prewarm_inputs": None if self.tower is None else getattr(self.tower, "prewarm_inputs_report", None),
             "prewarm": list(self.prewarm_records),
             "prewarm_plan_modeled": prewarm_plan(self.buckets),
             "ladders": ladder_comparison(),
