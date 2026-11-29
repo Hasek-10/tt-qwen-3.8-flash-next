@@ -9,7 +9,9 @@
 #   Q38_TIMING_DIR   default $Q38_CACHE_ROOT/load-timing
 #   TT_PARALLEL_LOAD, TT_PARALLEL_LOAD_WORKERS, TT_PARALLEL_LOAD_LOOKAHEAD, TT_PARALLEL_LOAD_PREFETCH_BYTES pass through.
 # --cold drops the Linux page cache first (asks for sudo), so the disk is measured rather than RAM.
-# Every start resets the boards with tt-smi -r first, like the systemd unit (Q38_NO_RESET=1 skips it).
+# Before each start, reset_if_needed.py resets the boards only when the last run did not stop cleanly
+# (Q38_RESET=auto, the default; always = every start, the old behaviour; never, or Q38_NO_RESET=1). A start
+# that skipped the reset and then fails before READY is retried once after a reset.
 # Before that it refuses while another process has a chip open (chips_free.py; Q38_NO_CHIP_CHECK=1 skips it).
 
 argparse cold -- $argv; or exit 2
@@ -55,12 +57,25 @@ if set -q _flag_cold
     sudo sh -c 'sync; echo 3 > /proc/sys/vm/drop_caches'; or exit 1
 end
 
-# Reset the boards before every start, as qwen38-server.service's ExecStartPre does, so each run begins from the same
-# device state (a board left by another process fails firmware init). Q38_NO_RESET=1 skips it; the reset is not timed.
-if not set -q Q38_NO_RESET
+# Reset the boards only when the last run did not stop cleanly (tools/reset_if_needed.py; docs/QUIETBOX2.md): a
+# reset costs about 43 s, most of it Ethernet link retraining, and a SIGTERM-stopped server leaves the boards ready.
+# The reset is not timed. Older tool copies without the helper reset every time, as before.
+set -l reset_helper (dirname (status filename))/../reset_if_needed.py
+set -l reset_mode auto
+set -q Q38_RESET; and set reset_mode $Q38_RESET
+set -q Q38_NO_RESET; and set reset_mode never
+set -l reset_decision reset
+if test -f $reset_helper
+    python3 -I $reset_helper --cache-root $Q38_CACHE_ROOT --mode $reset_mode --log $Q38_TIMING_DIR/$label.reset.log \
+        --decision-file $Q38_TIMING_DIR/$label.reset-decision; or begin
+        echo "[$label] the board reset failed or a server is still running; see $Q38_TIMING_DIR/$label.reset.log" >&2
+        exit 1
+    end
+    set reset_decision (cat $Q38_TIMING_DIR/$label.reset-decision)
+else if test $reset_mode != never
     set -l smi (command -s tt-smi; or path filter -x ~/.tenstorrent-venv/bin/tt-smi)
     if test -z "$smi[1]"
-        echo "tt-smi not found; set Q38_NO_RESET=1 to start without a board reset" >&2
+        echo "tt-smi not found; set Q38_RESET=never to start without a board reset" >&2
         exit 1
     end
     echo "[$label] resetting the boards ($smi[1] -r)"
@@ -68,6 +83,8 @@ if not set -q Q38_NO_RESET
         echo "tt-smi -r failed; see $Q38_TIMING_DIR/$label.reset.log" >&2
         exit 1
     end
+else
+    set reset_decision skip
 end
 
 # The flags of docs/QUIETBOX2.md, on a private port so a client never reaches this run.
@@ -77,29 +94,53 @@ set -l flags --profile qb2 --host 127.0.0.1 --port 8011 --allocated-context 6553
 
 set -l log $Q38_TIMING_DIR/$label.log
 echo "[$label] TT_PARALLEL_LOAD="(set -q TT_PARALLEL_LOAD; and echo $TT_PARALLEL_LOAD; or echo "1 (default)")" log: $log"
-set -l started (date +%s.%N)
-$launcher $flags >$log 2>&1 &
-set -l pid $last_pid
 
-# The launcher execs the server, so the run directory carries this pid.
+# In auto mode, a start that skipped the reset gets one retry after a reset if it fails before READY (a device left
+# dirty by something that wrote no run record). Only the successful attempt is timed. Q38_RESET=never never resets.
+set -l attempts 1
+test "$reset_decision" = skip; and test $reset_mode = auto; and test -f $reset_helper; and set attempts 2
+set -l started
+set -l ready_at
 set -l run_dir
 set -l ready 0
-for i in (seq 3600)
-    if not kill -0 $pid 2>/dev/null
-        break
-    end
-    set run_dir (path filter -d $Q38_CACHE_ROOT/runs/q38-chat-server-*-$pid)[1]
-    if test -n "$run_dir"; and test -e $run_dir/READY
-        set ready 1
-        break
-    end
-    sleep 1
-end
-set -l ready_at (date +%s.%N)
+for attempt in (seq $attempts)
+    set started (date +%s.%N)
+    $launcher $flags >$log 2>&1 &
+    set -l pid $last_pid
 
-kill -TERM $pid 2>/dev/null
-while kill -0 $pid 2>/dev/null
-    sleep 1
+    # The launcher execs the server, so the run directory carries this pid.
+    set run_dir
+    set ready 0
+    for i in (seq 3600)
+        if not kill -0 $pid 2>/dev/null
+            break
+        end
+        set run_dir (path filter -d $Q38_CACHE_ROOT/runs/q38-chat-server-*-$pid)[1]
+        if test -n "$run_dir"; and test -e $run_dir/READY
+            set ready 1
+            break
+        end
+        sleep 1
+    end
+    set ready_at (date +%s.%N)
+
+    kill -TERM $pid 2>/dev/null
+    while kill -0 $pid 2>/dev/null
+        sleep 1
+    end
+
+    test $ready -eq 1; and break
+    if test $attempt -lt $attempts
+        echo "[$label] the start failed before READY without a board reset; resetting and retrying once" >&2
+        tail -5 $log >&2
+        mv $log $log.no-reset-attempt
+        rm -f $TT_PARALLEL_LOAD_REPORT
+        python3 -I $reset_helper --cache-root $Q38_CACHE_ROOT --mode always --log $Q38_TIMING_DIR/$label.reset.log; or begin
+            echo "[$label] the retry's board reset failed; see $Q38_TIMING_DIR/$label.reset.log" >&2
+            exit 1
+        end
+        echo retried >$Q38_TIMING_DIR/$label.reset-decision
+    end
 end
 
 if test $ready -ne 1

@@ -124,7 +124,8 @@ had a median of 2.2 s and a 90th percentile of 18.5 s (2026-10-30 to 10-31).
    [Service]
    User=ttuser
    WorkingDirectory=/data/flash-next
-   ExecStartPre=-/home/ttuser/.tenstorrent-venv/bin/tt-smi -r
+   ExecStartPre=-/usr/bin/python3 -I /data/flash-next/models/demos/blackhole/qwen38_flash_next/tools/reset_if_needed.py \
+       --cache-root /data/qwen38-cache --smi /home/ttuser/.tenstorrent-venv/bin/tt-smi
    ExecStart=/data/flash-next/models/demos/blackhole/qwen38_flash_next/tools/run_qwen38_chat_server.sh --profile qb2 --host 127.0.0.1 --port 8000 --allocated-context 65536 --mtp 4 --lanes 6 --prefill-slab 2048 --lanes-prefix-reuse --lanes-conversations 20 --checkpoint /data/Qwen3.8-Flash-Next --cache-root /data/qwen38-cache --acceptance --require-json-96
    Restart=on-failure
    RestartSec=30
@@ -135,6 +136,13 @@ had a median of 2.2 s and a 90th percentile of 18.5 s (2026-10-30 to 10-31).
    WantedBy=multi-user.target
    ```
 
+   `reset_if_needed.py` resets the boards only when the last run did not stop cleanly: no STOPPED record (a kill),
+   a `fail` status, an error or a cleanup error in `result.json`. A reset costs about 43 s, of which about 38 s is
+   Ethernet link retraining (`tt-smi -r --eth_train_skip` only moves that wait into the next start's topology
+   discovery), and a start straight after a clean SIGTERM stop reaches READY as fast as one after a reset (92.2 s
+   against 91.2 s, 2026-11-29). A device left dirty by something that writes no run record fails its first start at
+   device init; `Restart=on-failure` then starts again, and that start resets. `--mode always` restores a reset
+   before every start.
    The server drains the request in flight on SIGTERM, then closes the mesh. tt-metal pins host memory, so the
    service needs `LimitMEMLOCK=infinity`. The server has no authentication: keep it on loopback or a private bridge.
 5. **Measure it under agent traffic:** `python3 models/demos/blackhole/qwen38_flash_next/tools/bench_agents.py
