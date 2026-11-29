@@ -13,7 +13,19 @@ import socket
 
 from loguru import logger
 
-from .process_ops_logs import process_ops
+# The ops-log processor pulls in pandas and seaborn (about 0.7 s) and every ``import ttnn`` imports this package
+# (ttnn-nanobind's init imports tracy.ttnn_profiler_wrapper), so it is imported on first use.
+# TRACY_EAGER_IMPORTS=1 imports it here as before.
+if os.environ.get("TRACY_EAGER_IMPORTS"):
+    from .process_ops_logs import process_ops
+else:
+
+    def process_ops(*args, **kwargs):
+        from .process_ops_logs import process_ops as _process_ops
+
+        return _process_ops(*args, **kwargs)
+
+
 from .common import (
     TT_METAL_HOME,
     PROFILER_BIN_DIR,
