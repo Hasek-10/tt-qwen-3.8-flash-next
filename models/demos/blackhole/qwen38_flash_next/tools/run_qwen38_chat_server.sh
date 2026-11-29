@@ -47,6 +47,8 @@
 #                           teacher-force the reference corpus Q38-REF-v1 through the chain before READY and write
 #                           the agreement records, the device column and its score against F (needs the sampled
 #                           server; see tools/qwen38_reference_corpus.py)
+#   QWEN38_LAUNCHER_FULL_IMPORT=1 (environment): check the checkout's ttnn by importing it here (about 1.9 s) instead of
+#                           locating its extension without running it; the server proves the location either way
 #   QWEN38_DENSE_WEIGHT_DTYPE=bf8|bf16|bf4 (environment; default bf8; bf16 = the previous production format): the resident dense matmul
 #                           weights' dtype (ttnn/decode_matmul.py); the launcher passes it through and prints it
 #
@@ -152,7 +154,26 @@ esac
 # -- the checkout identity the server admits (printed here, proven there) -----------------------------------------
 head=$(git -C "$REPO_ROOT" rev-parse HEAD 2>/dev/null) || die "$REPO_ROOT is not a git checkout"
 dirty=$(git -C "$REPO_ROOT" status --porcelain=v1 --untracked-files=no | wc -l | tr -d ' ')
-extension=$("$python" -c 'import ttnn._ttnn as m; print(m.__file__)') || die "$python cannot import ttnn"
+# Where ``import ttnn._ttnn`` loads the extension from, found without running ttnn/__init__.py: a full import here costs
+# about 1.9 s, and the server imports ttnn again anyway and proves the same location (runtime_admission.checkout_identity
+# refuses a ttnn or an extension outside this checkout).  QWEN38_LAUNCHER_FULL_IMPORT=1 imports it here as before.
+if [[ "${QWEN38_LAUNCHER_FULL_IMPORT:-}" == 1 ]]; then
+    extension=$("$python" -c 'import ttnn._ttnn as m; print(m.__file__)') || die "$python cannot import ttnn"
+else
+    extension=$("$python" -c '
+import importlib.machinery as machinery, importlib.util as util, pathlib, sys
+spec = util.find_spec("ttnn")
+if spec is None or not spec.submodule_search_locations:
+    sys.exit("ttnn is not importable")
+for directory in spec.submodule_search_locations:
+    for suffix in machinery.EXTENSION_SUFFIXES:
+        path = pathlib.Path(directory, "_ttnn" + suffix)
+        if path.is_file():
+            print(path)
+            sys.exit(0)
+sys.exit("no _ttnn extension in the ttnn package")
+') || die "$python cannot find ttnn's extension"
+fi
 case "$(readlink -f -- "$extension")" in
     "$REPO_ROOT"/*) ;;
     *) die "$python imports ttnn from $extension, not from this checkout; build it or pass the checkout's --python" ;;

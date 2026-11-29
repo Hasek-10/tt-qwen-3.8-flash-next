@@ -2858,6 +2858,7 @@ class Qwen38TracedChain:
                 )
             marker("after-chat-mtp-build")
         state = model.allocate_generic_state()
+        marker("after-chat-generic-state")
         chunk_state = None
         long_chunk_state = None
         if chunked_prefill:
@@ -2875,6 +2876,7 @@ class Qwen38TracedChain:
         for rows in tail_slab_rows:
             tail_slab_states.append(model.allocate_chunk_state(state, rows=rows, base=chunk_state))
             model.reset_chunk_state_inplace(state, tail_slab_states[-1])
+        marker("after-chat-chunk-states")
         # The MTP states sit beside the generic and chunk states, before any capture: every trace bakes their
         # addresses in (the verify / draft states, the TAIL step inputs, the chunk extension).  The split verify's
         # candidates epilogue rebases by the sampling chain's constants, so with the switch on the extension is
@@ -2925,6 +2927,7 @@ class Qwen38TracedChain:
                 )
             synchronize()
             mtp_dram_bytes_per_bank["states"] = dram_allocated_per_bank() - allocated_before_mtp_states
+            marker("after-chat-mtp-states")
         # The device acceptance is the sampling extension's (built from QWEN38_MTP_DEVICE_ACCEPT at its construction,
         # tools/qwen38_mtp_device_accept.py): its constants are the accept program's (the sampler tail's, rows = k + 1);
         # the switch the caller resolved and the extension's build must agree, one switch name.
@@ -3019,10 +3022,12 @@ class Qwen38TracedChain:
             state,
             extra_layers=() if chain_mtp is None else ((chain_mtp.alignment.layer, chain_mtp.alignment.generic_state),),
         )
+        marker("after-chat-snapshot-allocation")
         token_row_io = model.model_io.embedding.upload_token_row(SEED_TOKEN_ID)
         prepared = model.prepare_generic_decode_inputs(SEED_TOKEN_ID, state, device_token=token_row_io)
         ple_row_mapper = ttnn.ShardTensor2dMesh(mesh, mesh_shape=MESH_SHAPE, dims=(None, 3))
         synchronize()
+        marker("after-chat-decode-inputs")
         chain = cls(
             construction=construction,
             built_target=built_target,
@@ -3698,9 +3703,12 @@ class Qwen38TracedChain:
             raise Qwen38ChatChainError(
                 f"program cache {after_capture} entries after capture vs {chain.program_cache_entries} before"
             )
+        marker("after-chat-capture-checks")
         for trace_id in chain.trace_ids():
             UnsafeAllocationTracker(mesh).verify_before_replay(trace_id)
+        marker("after-chat-trace-verify")
         chain.reset_and_seed(SEED_TOKEN_ID)
+        marker("after-chat-reset-and-seed")
         chain.open_seconds = (clock_ns() - started_ns) / 1e9
         return chain
 

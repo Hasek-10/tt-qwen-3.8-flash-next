@@ -3114,11 +3114,13 @@ def main() -> int:
             warm_hook=warm_hook,
             tail_slab_rows=args.prefill_tail_slabs,
         )
+        marker("chat-chain-opened")
         if chain.allocated_context != resident_context.allocated_context:
             raise Qwen38ChatChainError(
                 f"chain allocated context {chain.allocated_context} vs requested {resident_context.allocated_context}"
             )
         session = Qwen38ChatSession(chain, template, prefill_mode=args.prefill_mode)
+        marker("chat-session-made")
         if server is not None:
             server.vision = vision_state["residency"]
             if lanes_session is not None:
@@ -3202,11 +3204,13 @@ def main() -> int:
         }
         # The allocator after every capture (the traces bake their addresses in; nothing is allocated after this
         # point on the serving path): the build's per-device headroom, in the report, READY and /health.
+        marker("before-dram-after-captures")
         ttnn.synchronize_device(mesh)
         report["chain"]["dram_after_captures"] = hardware_profiles.symmetric_mesh_dram_memory(
             mesh, hardware_profile.route
         )
         _log("dram_after_captures", allocated_context=chain.allocated_context, **report["chain"]["dram_after_captures"])
+        marker("after-dram-after-captures")
         if records:
             marker("before-chat-acceptance-replay")
             report["acceptance"] = replay_acceptance(
