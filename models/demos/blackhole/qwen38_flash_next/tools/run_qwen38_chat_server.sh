@@ -261,4 +261,9 @@ printf 'run_qwen38_chat_server: GLIBC_TUNABLES=%s\n' "${GLIBC_TUNABLES:-(unset: 
 if [[ -n "$serve_seconds" ]]; then
     exec timeout --signal=TERM "$serve_seconds" "$python" "$SERVER" "${args[@]}"
 fi
+if [[ "${QWEN38_LAUNCHER_RESET_RETRY:-}" == 1 ]]; then
+    # The server as a child of tools/reset_retry.sh (this pid, which names the run directory): a start whose board
+    # reset the unit's ExecStartPre skipped and that fails before READY resets and starts once more (docs/QUIETBOX2.md).
+    exec "$HERE/reset_retry.sh" "$run_dir" "$cache_root" "$python" "$SERVER" "${args[@]}"
+fi
 exec "$python" "$SERVER" "${args[@]}"

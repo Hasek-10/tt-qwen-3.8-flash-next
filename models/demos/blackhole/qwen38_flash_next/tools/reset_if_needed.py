@@ -125,13 +125,24 @@ def main(argv: list[str] | None = None, *, runner=subprocess.run, proc_root: Pat
     parser.add_argument("--log", type=Path, default=None, help="append tt-smi's output here")
     parser.add_argument("--decision-file", type=Path, default=None, help="write 'reset' or 'skip' here")
     parser.add_argument("--dry-run", action="store_true", help="decide and print, but do not reset")
+    parser.add_argument(
+        "--exited-pid",
+        type=int,
+        default=None,
+        help="a pid whose server has exited (tools/reset_retry.sh passes its own): a run record named for it is not live",
+    )
     args = parser.parse_args(argv)
     if args.mode not in MODES:
         print(f"reset_if_needed: unknown mode {args.mode!r} (expected one of {', '.join(MODES)})", file=sys.stderr)
         return 3
 
     run = newest_run(args.cache_root / "runs")
-    if run is not None and _read_json(run / "STOPPED") is None and server_running(run_pid(run), proc_root):
+    if (
+        run is not None
+        and _read_json(run / "STOPPED") is None
+        and run_pid(run) != args.exited_pid
+        and server_running(run_pid(run), proc_root)
+    ):
         print(
             f"reset_if_needed: {run.name}'s server (pid {run_pid(run)}) is still running; stop it first",
             file=sys.stderr,
