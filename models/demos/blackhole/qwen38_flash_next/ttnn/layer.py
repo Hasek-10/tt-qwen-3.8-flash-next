@@ -38,7 +38,6 @@ view owns reused complete-block indices would make rejection cleanup unsafe.
 from __future__ import annotations
 
 import functools
-
 from collections.abc import Callable
 from dataclasses import dataclass
 from enum import Enum
@@ -52,9 +51,11 @@ from models.demos.blackhole.qwen38_flash_next.ttnn.bf4 import Qwen38BF4Streamer
 from models.demos.blackhole.qwen38_flash_next.ttnn.contracts import (
     CHUNK_ROW_COUNTS,
     CHUNK_ROWS,
+    LONG_CHUNK_ROWS,
     MESH_SHAPE,
     Qwen38MeshContract,
     TensorPlacement,
+    is_slab_rows,
     require_lane_count,
     tensor_metadata,
 )
@@ -73,7 +74,6 @@ from models.demos.blackhole.qwen38_flash_next.ttnn.gr import (
     block_rows_shape,
     residual_rows_shape,
 )
-from models.demos.blackhole.qwen38_flash_next.ttnn.contracts import LONG_CHUNK_ROWS, is_slab_rows
 from models.demos.blackhole.qwen38_flash_next.ttnn.moe import SUPPORTED_ROWS, Qwen38TTNNMoE, Qwen38TTNNRouting
 from models.demos.blackhole.qwen38_flash_next.ttnn.ple import (
     Qwen38TTNNPLE,
@@ -656,13 +656,14 @@ class Qwen38TTNNDecoderLayer:
             actions.append(("PLE state", state.ple.deallocate))
         _run_cleanup_actions("decoder-layer state", actions)
 
-    def allocate_generic_state(self) -> Qwen38TTNNDecoderLayerGenericState:
-        """Allocate the fixed-address state of the position-generic body."""
+    def allocate_generic_state(self, *, device_zeros: bool = False) -> Qwen38TTNNDecoderLayerGenericState:
+        """Allocate the fixed-address state of the position-generic body (``device_zeros``: the QSA caches zeroed on
+        the device, ``Qwen38TTNNQSA.allocate_generic_state``)."""
 
         if isinstance(self.attention, Qwen38TTNNGDN):
             attention = self.attention.allocate_state()
         else:
-            attention = self.attention.allocate_generic_state()
+            attention = self.attention.allocate_generic_state(device_zeros=device_zeros)
         ple = None
         try:
             ple = None if self.ple is None else self.ple.allocate_state()
@@ -1222,7 +1223,9 @@ class Qwen38TTNNDecoderLayer:
                 f"{(self.namespace.value, self.layer_index)}"
             )
         if state.rows not in CHUNK_ROW_COUNTS and not is_slab_rows(state.rows):
-            raise ValueError(f"chunk state rows must be one of {CHUNK_ROW_COUNTS} or a slab row count, got {state.rows!r}")
+            raise ValueError(
+                f"chunk state rows must be one of {CHUNK_ROW_COUNTS} or a slab row count, got {state.rows!r}"
+            )
         if isinstance(self.attention, Qwen38TTNNGDN) != isinstance(state.attention, Qwen38TTNNGDNRowsState):
             raise TypeError(f"layer {self.layer_index} chunk attention state is {type(state.attention).__name__}")
         attention_rows = (

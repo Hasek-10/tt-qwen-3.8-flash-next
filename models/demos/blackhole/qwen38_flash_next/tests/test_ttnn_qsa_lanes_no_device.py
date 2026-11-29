@@ -422,7 +422,9 @@ def make_qsa_fake() -> SimpleNamespace:
         CoreRangeSet=lambda ranges: ("ranges", tuple(sorted(ranges))),
         ShardSpec=lambda grid, shape, orientation: ("shard_spec", grid, tuple(shape), orientation),
         MemoryConfig=lambda layout, buffer_type, shard_spec=None: ("memory_config", layout, buffer_type, shard_spec),
-        TensorMemoryLayout=SimpleNamespace(WIDTH_SHARDED="WIDTH_SHARDED", HEIGHT_SHARDED="HEIGHT_SHARDED", INTERLEAVED="INTERLEAVED"),
+        TensorMemoryLayout=SimpleNamespace(
+            WIDTH_SHARDED="WIDTH_SHARDED", HEIGHT_SHARDED="HEIGHT_SHARDED", INTERLEAVED="INTERLEAVED"
+        ),
         BufferType=SimpleNamespace(DRAM="DRAM", L1="L1"),
         num_cores_to_corerangeset=lambda cores, grid, row_wise: ("cores", cores, grid),
         create_sharded_memory_config=lambda shape, grid, strategy, orientation, use_height_and_width_as_shard_shape: (
@@ -545,7 +547,9 @@ def _weights(generator) -> Qwen38TTNNQSAWeights:
         ),
         k_pair_grouped=_sharded(randn(1, 1, HIDDEN_SIZE, TP * HEAD_DIM, scale=0.02), 3),
         v_pair_grouped=_sharded(randn(1, 1, HIDDEN_SIZE, TP * HEAD_DIM, scale=0.02), 3),
-        out=_dram_sharded_weight(randn(1, 1, TP * LOCAL_QUERY_WIDTH, HIDDEN_SIZE, scale=0.02), 2, LOCAL_QUERY_WIDTH, HIDDEN_SIZE),
+        out=_dram_sharded_weight(
+            randn(1, 1, TP * LOCAL_QUERY_WIDTH, HIDDEN_SIZE, scale=0.02), 2, LOCAL_QUERY_WIDTH, HIDDEN_SIZE
+        ),
         q_norm=_replicated(1.0 + randn(1, 1, 1, HEAD_DIM, scale=0.1)),
         k_norm=_replicated(1.0 + randn(1, 1, 1, HEAD_DIM, scale=0.1)),
         index_q=_sharded(randn(1, 1, HIDDEN_SIZE, TP * INDEX_HEAD_DIM, scale=0.02), 3),
@@ -1117,3 +1121,45 @@ def test_lane_body_is_the_decode_walk_on_the_lane_layout_and_the_other_bodies_ar
         "raw_key_ring",
         "kv_scratch_rows",  # the MTP lane verify's redirect region past the last lane (0 for the plain lanes)
     )
+
+
+@pytest.mark.parametrize("legacy", (False, True), ids=("device-zeros", "legacy-uploads"))
+def test_generic_state_zeros_on_the_device_match_the_uploaded_zeros(fake, monkeypatch, legacy) -> None:
+    """The chain's generic state (one QSA layer's packed cache, compressed index cache, staging tile and raw-key ring)
+    zeroed on the device over garbage bytes holds the same zero bits, shapes, dtypes, layouts and topologies as the
+    uploaded ``ttnn.zeros`` and passes the generic-state contract; the default (and QWEN38_STATE_LEGACY_ZEROS=1 at the
+    chain) keeps the uploads."""
+
+    from models.demos.blackhole.qwen38_flash_next.ttnn import qsa as qsa_module
+
+    layer = _Layer()
+    qsa = layer.qsa
+    uploaded = qsa.allocate_generic_state()
+    allocations = []
+
+    def allocate_on_device(shape, dtype, layout, mesh_device, memory_config):
+        allocations.append((tuple(shape), layout, memory_config))
+        return FakeTensor([torch.full(tuple(shape), float("nan"), dtype=dtype.torch) for _ in range(TP)], dtype, layout)
+
+    monkeypatch.setattr(fake, "allocate_tensor_on_device", allocate_on_device, raising=False)
+    monkeypatch.setattr(fake, "Shape", tuple, raising=False)
+    if legacy:
+        monkeypatch.setenv(qsa_module.STATE_LEGACY_ZEROS_VARIABLE, "1")
+        assert qsa_module.legacy_state_zeros()
+        state = qsa.allocate_generic_state(device_zeros=not qsa_module.legacy_state_zeros())
+        assert allocations == []
+    else:
+        monkeypatch.delenv(qsa_module.STATE_LEGACY_ZEROS_VARIABLE, raising=False)
+        monkeypatch.setattr(fake, "zeros", lambda *args, **kwargs: pytest.fail("device zeros uploaded host zeros"))
+        state = qsa.allocate_generic_state(device_zeros=not qsa_module.legacy_state_zeros())
+        assert len(allocations) == 4 and all(config == "DRAM_MEMORY_CONFIG" for *_, config in allocations)
+    qsa._validate_generic_state(state)
+    for name in ("packed_kv_cache", "compressed_index_cache", "kv_staging", "raw_key_ring"):
+        want, got = getattr(uploaded, name), getattr(state, name)
+        assert got.shape == want.shape and got.dtype is want.dtype and got.layout == want.layout
+        assert _topology_key(got) == _topology_key(want)
+        assert all(_bits_equal(a, b) for a, b in zip(got.torch_shards(), want.torch_shards()))
+    assert _topology_key(state.packed_kv_cache)[1] == (("PlacementReplicate", None), ("PlacementShard", 1))
+    qsa.reset_generic_state_inplace(state)
+    for generic in (uploaded, state):
+        qsa.release_generic_state(generic)

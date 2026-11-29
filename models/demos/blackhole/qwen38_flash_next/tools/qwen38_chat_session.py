@@ -104,6 +104,7 @@ from models.demos.blackhole.qwen38_flash_next.tools.qwen38_prefill_driver import
 from models.demos.blackhole.qwen38_flash_next.ttnn import fused as fused_module
 from models.demos.blackhole.qwen38_flash_next.ttnn import gdn as gdn_module
 from models.demos.blackhole.qwen38_flash_next.ttnn import mtp_v2
+from models.demos.blackhole.qwen38_flash_next.ttnn import qsa as qsa_module
 from models.demos.blackhole.qwen38_flash_next.ttnn.bf4 import (
     BF4_TILE_BYTES,
     BLACKHOLE_RING_SIZES,
@@ -2857,7 +2858,8 @@ class Qwen38TracedChain:
                     f"expected {MTP_EXPECTED_CACHE_LOADS}"
                 )
             marker("after-chat-mtp-build")
-        state = model.allocate_generic_state()
+        # The QSA caches zeroed on the device (QWEN38_STATE_LEGACY_ZEROS=1: the uploaded host zeros, as before).
+        state = model.allocate_generic_state(device_zeros=not qsa_module.legacy_state_zeros())
         marker("after-chat-generic-state")
         chunk_state = None
         long_chunk_state = None

@@ -35,6 +35,7 @@ from __future__ import annotations
 
 import functools
 import math
+import os
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
@@ -371,6 +372,16 @@ def _retag_tensor(tensor, *, reference, shard_dim: int | None) -> None:
     tensor.update_tensor_topology(
         ttnn.TensorTopology(topology.distribution_shape(), placements, topology.mesh_coords())
     )
+
+
+STATE_LEGACY_ZEROS_VARIABLE = "QWEN38_STATE_LEGACY_ZEROS"
+
+
+def legacy_state_zeros() -> bool:
+    """True when ``QWEN38_STATE_LEGACY_ZEROS`` asks the chain's generic state for the host-filled zero uploads
+    (``ttnn.zeros``) instead of zeros made on the device (``allocate_generic_state(device_zeros=True)``)."""
+
+    return os.environ.get(STATE_LEGACY_ZEROS_VARIABLE, "").strip().lower() in ("1", "true", "yes", "on")
 
 
 def _canonicalize_flat_replicated_topology(tensor, mesh_contract: Qwen38MeshContract) -> None:
@@ -3731,24 +3742,33 @@ class Qwen38TTNNQSA:
         self.release_state(state)
         return self.allocate_state()
 
-    def allocate_generic_state(self) -> Qwen38TTNNQSAGenericState:
-        """Allocate the fixed-address caches, staging tile and raw-key ring of the generic body."""
+    def allocate_generic_state(self, *, device_zeros: bool = False) -> Qwen38TTNNQSAGenericState:
+        """Allocate the fixed-address caches, staging tile and raw-key ring of the generic body.
 
+        ``device_zeros`` zeroes them on the device (``_allocate_device_zeros``, as the lane states are: misses
+        allowed, so before the captures) instead of a host fill uploaded to every device; the same zero bytes,
+        layouts and topologies."""
+
+        if device_zeros:
+            tile_zeros = lambda shape: self._allocate_device_zeros(shape, layout=ttnn.TILE_LAYOUT)  # noqa: E731
+            pair_grouped = lambda shape, layout: self._allocate_device_zeros(  # noqa: E731
+                shape, layout=layout, shard_dim=1
+            )
+        else:
+            tile_zeros = self._allocate_replicated_tile_zeros
+            pair_grouped = lambda shape, layout: self._allocate_pair_grouped(shape, layout=layout)  # noqa: E731
         epoch = self._next_epoch
         self._next_epoch += 1
         self._live_generic_epochs.add(epoch)
         return Qwen38TTNNQSAGenericState(
             layer_index=self.layer_index,
             epoch=epoch,
-            packed_kv_cache=self._allocate_pair_grouped(
-                (1, 1, self.allocated_context, 2 * HEAD_DIM),
-                layout=ttnn.ROW_MAJOR_LAYOUT,
-            ),
-            compressed_index_cache=self._allocate_replicated_tile_zeros(
+            packed_kv_cache=pair_grouped((1, 1, self.allocated_context, 2 * HEAD_DIM), ttnn.ROW_MAJOR_LAYOUT),
+            compressed_index_cache=tile_zeros(
                 (1, 1, self.allocated_compressed_blocks + ttnn.TILE_SIZE, INDEX_HEAD_DIM)
             ),
-            kv_staging=self._allocate_pair_grouped((1, 1, CACHE_WRITE_ROWS, 2 * HEAD_DIM), layout=ttnn.TILE_LAYOUT),
-            raw_key_ring=self._allocate_replicated_tile_zeros((1, 1, CACHE_WRITE_ROWS, INDEX_HEAD_DIM)),
+            kv_staging=pair_grouped((1, 1, CACHE_WRITE_ROWS, 2 * HEAD_DIM), ttnn.TILE_LAYOUT),
+            raw_key_ring=tile_zeros((1, 1, CACHE_WRITE_ROWS, INDEX_HEAD_DIM)),
         )
 
     def release_generic_state(self, state: Qwen38TTNNQSAGenericState) -> None:

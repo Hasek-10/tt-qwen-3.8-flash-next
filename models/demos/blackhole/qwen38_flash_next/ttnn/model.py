@@ -48,6 +48,7 @@ from typing import Any, NoReturn
 import torch
 
 import ttnn
+from models.demos.blackhole.qwen38_flash_next import mrope, vision_splice
 from models.demos.blackhole.qwen38_flash_next.config import CONFIG_SHA256, LAYER_PATTERN, Qwen38Config
 from models.demos.blackhole.qwen38_flash_next.ttnn import gdn as gdn_module
 from models.demos.blackhole.qwen38_flash_next.ttnn import moe as moe_module
@@ -68,7 +69,6 @@ from models.demos.blackhole.qwen38_flash_next.ttnn.contracts import (
     require_rope_shift,
     tensor_metadata,
 )
-from models.demos.blackhole.qwen38_flash_next import mrope, vision_splice
 from models.demos.blackhole.qwen38_flash_next.ttnn.embedding import (
     Qwen38ShardedLogits,
     Qwen38TTNNEmbeddingSyncPolicy,
@@ -2058,8 +2058,9 @@ class Qwen38TTNNTextModel:
                 raise ValueError(f"generic target state {layer_index} identity does not match its layer")
             layer.validate_generic_state(layer_state)
 
-    def allocate_generic_state(self) -> Qwen38TTNNTextModelGenericState:
-        """Allocate the device position and every layer's fixed-address generic state.
+    def allocate_generic_state(self, *, device_zeros: bool = False) -> Qwen38TTNNTextModelGenericState:
+        """Allocate the device position and every layer's fixed-address generic state (``device_zeros``: the QSA
+        caches zeroed on the device instead of uploaded host zeros).
 
         The first call also builds the model-lifetime generic constants: the
         resident RoPE tables and the QSA position constants.
@@ -2079,7 +2080,7 @@ class Qwen38TTNNTextModel:
         allocated: list[Qwen38TTNNDecoderLayerGenericState] = []
         try:
             for layer in self.layers:
-                allocated.append(layer.allocate_generic_state())
+                allocated.append(layer.allocate_generic_state(device_zeros=device_zeros))
             result = Qwen38TTNNTextModelGenericState(position, tuple(allocated), self._state_owner)
             self._validate_generic_state(result)
             return result
