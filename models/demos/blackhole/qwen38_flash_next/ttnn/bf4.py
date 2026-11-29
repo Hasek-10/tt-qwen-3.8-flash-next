@@ -2095,9 +2095,12 @@ class Qwen38BF4ResidentSet(Qwen38BF4Streamer):
             # Read layer k+1.. into the page cache while layer k uploads.  Loads,
             # registrations and events stay on this thread in the requested order.
             start = time.perf_counter()
+            # The readahead is optional: a cache with only the public verify/load interface (the read-only
+            # diagnostic corpus adapter, test doubles) stages nothing, and every load still reads its own bytes.
+            prefetch = getattr(self.cache, "prefetch_layer", None)
             parallel_load.pipeline(
                 missing,
-                lambda key: self.cache.prefetch_layer(*key),
+                (lambda key: prefetch(*key)) if prefetch is not None else (lambda key: 0),
                 load_one,
             )
             parallel_load.TIMELINE.add("bf4_preload_wall", time.perf_counter() - start)

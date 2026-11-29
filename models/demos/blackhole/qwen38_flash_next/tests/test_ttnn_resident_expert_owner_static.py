@@ -177,6 +177,7 @@ def _components(owner: Qwen38BF4ResidentSet):
 def _bare_builder(owner: Qwen38BF4ResidentSet) -> Qwen38TTNNBuilder:
     builder = object.__new__(Qwen38TTNNBuilder)
     builder.expert_streamer = owner
+    builder.bf4_cache = owner.cache  # as the real builder: Qwen38BF4ResidentSet(bf4_cache, mesh_device)
     builder._target_components_published = False
     builder._built_target = False
     builder._built_mtp = False
@@ -203,8 +204,7 @@ def test_backbone_and_mtp_load_once_then_every_decode_borrow_has_zero_io(monkeyp
     assert owner.cache_load_attempt_count == owner.cache_load_success_count == 49
     assert owner.registered_tensor_handle_count == owner.live_tensor_handle_count == 98
     assert tuple(
-        (event.namespace, event.layer_index, event.outcome, event.error_type)
-        for event in owner.preload_events
+        (event.namespace, event.layer_index, event.outcome, event.error_type) for event in owner.preload_events
     ) == tuple(
         item
         for namespace, layer_index in expected
@@ -314,7 +314,7 @@ def test_builder_partial_target_or_mtp_failure_closes_resident_owner_once(
 
 def test_second_mtp_build_precondition_does_not_close_or_retire_published_owner(monkeypatch) -> None:
     owner = Qwen38BF4ResidentSet(_Cache(), object())
-    owner._preload((('backbone', 0), ('mtp', 0)))
+    owner._preload((("backbone", 0), ("mtp", 0)))
     builder = _bare_builder(owner)
     builder._built_mtp = True
     released = []
@@ -330,7 +330,7 @@ def test_second_mtp_build_precondition_does_not_close_or_retire_published_owner(
 
 def test_mtp_first_then_target_failure_preserves_owner_and_retires_builder(monkeypatch) -> None:
     owner = Qwen38BF4ResidentSet(_Cache(), object())
-    owner._preload((('backbone', 0), ('mtp', 0)))
+    owner._preload((("backbone", 0), ("mtp", 0)))
     builder = _bare_builder(owner)
     builder._built_mtp = True
     builder._build_target_components = lambda: (_ for _ in ()).throw(RuntimeError("injected target failure"))
@@ -351,7 +351,7 @@ def test_mtp_first_then_target_failure_preserves_owner_and_retires_builder(monke
 
 def test_target_published_mid_mtp_failure_preserves_owner_and_rejects_retry(monkeypatch) -> None:
     owner = Qwen38BF4ResidentSet(_Cache(), object())
-    owner._preload((('backbone', 0),))
+    owner._preload((("backbone", 0),))
     builder = _bare_builder(owner)
     builder._built_target = True
     builder._build_mtp_components = lambda: (_ for _ in ()).throw(RuntimeError("injected mid-MTP failure"))
