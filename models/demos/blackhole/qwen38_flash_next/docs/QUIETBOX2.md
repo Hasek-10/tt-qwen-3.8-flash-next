@@ -165,7 +165,7 @@ had a median of 2.2 s and a 90th percentile of 18.5 s (2026-10-30 to 10-31).
    RuntimeDirectoryPreserve=restart
    ExecStartPre=-/usr/bin/python3 -I /data/flash-next/models/demos/blackhole/qwen38_flash_next/tools/reset_if_needed.py \
        --cache-root /data/qwen38-cache --smi /home/ttuser/.tenstorrent-venv/bin/tt-smi
-   ExecStart=/data/flash-next/models/demos/blackhole/qwen38_flash_next/tools/run_qwen38_chat_server.sh --profile qb2 --allocated-context 65536 --mtp 4 --lanes 6 --prefill-slab 2048 --lanes-prefix-reuse --lanes-conversations 20 --checkpoint /data/Qwen3.8-Flash-Next --cache-root /data/qwen38-cache --acceptance --require-json-96 --device-socket /run/qwen38/device.sock
+   ExecStart=/data/flash-next/models/demos/blackhole/qwen38_flash_next/tools/run_qwen38_chat_server.sh --profile qb2 --allocated-context 65536 --mtp 4 --lanes 6 --prefill-slab 2048 --lanes-prefix-reuse --lanes-conversations 20 --checkpoint /data/Qwen3.8-Flash-Next --cache-root /data/qwen38-cache --device-socket /run/qwen38/device.sock
    Restart=on-failure
    RestartSec=30
    TimeoutStopSec=180
