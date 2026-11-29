@@ -115,6 +115,10 @@ CHECKPOINT_MIN_TOKENS = 512
 RESUME_MARGIN_TOKENS = 256
 
 
+# QWEN38_LANES_FULL_CHECKPOINT_WARM=1: the checkpoint warm-up round-trips every KV layer (the pre-change behaviour).
+FULL_CHECKPOINT_WARM_VARIABLE = "QWEN38_LANES_FULL_CHECKPOINT_WARM"
+
+
 class Qwen38LanesSessionError(RuntimeError):
     pass
 
@@ -508,9 +512,16 @@ class Qwen38LanesSession:
             watched["backbone recurrent[0]"] = self.backbone_pager.layout.recurrent[0]
         ttnn.synchronize_device(self.mesh)
         before = {label: _device_rows(tensor) for label, tensor in watched.items()}
+        # The KV round trip on layer 0 only: a chunk's slice and write programs are keyed by its rows and the cache's
+        # spec, which every layer of a uniform store shares, so the other layers compiled nothing new (the program
+        # cache after the prepare holds the same entries) while moving 13 times the bytes.  The packs still go whole,
+        # and the bitwise checks below read layer 0.  A store whose caches differ, or
+        # QWEN38_LANES_FULL_CHECKPOINT_WARM=1, round-trips every layer as before.
+        full = bool(os.environ.get(FULL_CHECKPOINT_WARM_VARIABLE))
         for store in (self.backbone_checkpoints, self.alignment_checkpoints):
-            store.save(0, context)
-            store.restore(0, context)
+            layers = None if full or not store.uniform_kv() else (0,)
+            store.save(0, context, layers=layers)
+            store.restore(0, context, layers=layers)
             store.release(0)
         ttnn.synchronize_device(self.mesh)
         for label, tensor in watched.items():

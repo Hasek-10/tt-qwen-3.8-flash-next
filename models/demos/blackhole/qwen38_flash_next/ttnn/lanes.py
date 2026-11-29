@@ -39,6 +39,7 @@ from dataclasses import dataclass
 from typing import Any
 
 import torch
+
 import ttnn
 from models.demos.blackhole.qwen38_flash_next.config import LAYER_PATTERN
 from models.demos.blackhole.qwen38_flash_next.ttnn import gdn as gdn_module
@@ -817,18 +818,45 @@ class Qwen38TTNNStateCheckpoints:
         for key in [key for key in self.kv_chunks if key[0] == slot]:
             del self.kv_chunks[key]
 
-    def save(self, slot: int, rows: int) -> float:
+    def kv_layers(self, layers=None) -> tuple[int, ...]:
+        """The KV layers a save or a restore touches: every layer (``None``), or the given distinct layer indices."""
+
+        count = len(self.pager.layout.kv)
+        if layers is None:
+            return tuple(range(count))
+        chosen = tuple(layers)
+        if len(set(chosen)) != len(chosen) or any(type(layer) is not int or not 0 <= layer < count for layer in chosen):
+            raise ValueError(f"checkpoint KV layers must be distinct indices in [0, {count}), got {chosen!r}")
+        return chosen
+
+    def uniform_kv(self) -> bool:
+        """Whether every KV cache of the layout has layer 0's shape, dtype, layout and memory config (so one layer's
+        chunk slices and writes are every layer's programs)."""
+
+        kv = self.pager.layout.kv
+        key = lambda tensor: (
+            tuple(tensor.shape),
+            tensor.dtype,
+            tensor.layout,
+            str(tensor.memory_config()),
+        )  # noqa: E731
+        return all(key(tensor) == key(kv[0]) for tensor in kv)
+
+    def save(self, slot: int, rows: int, *, layers=None) -> float:
         """The layout's state into ``slot``: the packs whole and the KV rows below ``rows``, one cache's chunks on
-        device at a time (the transient slices stay one layer's, whatever the context).  Returns the wall ms."""
+        device at a time (the transient slices stay one layer's, whatever the context).  ``layers`` limits the KV to
+        those layers (the warm-up's round trip).  Returns the wall ms."""
 
         slot, chunks, pager = _exact_index(slot, self.slots, label="checkpoint slot"), self.chunks(rows), self.pager
+        kv_layers = self.kv_layers(layers)
         started = time.perf_counter_ns()
         with ttnn.corruptible_allocation_scope(pager.mesh_device):
             pager._run_pack(0)
             pager._fence()
             for name, pack in pager.packs.items():
                 ttnn.copy_device_to_host_tensor(pack, self.packs[slot][name], blocking=False, cq_id=pager.cq_id)
-            for layer, cache in enumerate(pager.layout.kv):
+            for layer in kv_layers:
+                cache = pager.layout.kv[layer]
                 parts = []
                 for chunk in range(chunks):
                     start = chunk * self.chunk_rows
@@ -841,14 +869,15 @@ class Qwen38TTNNStateCheckpoints:
             pager._fence()  # the packs' copies, when the layout holds no KV
         return (time.perf_counter_ns() - started) / 1e6
 
-    def restore(self, slot: int, rows: int) -> float:
+    def restore(self, slot: int, rows: int, *, layers=None) -> float:
         """``slot``'s state back into the layout: the packs unpacked, the KV chunks below ``rows`` written at their
-        rows.  Returns the wall ms."""
+        rows (``layers``: only those layers' KV, as ``save``).  Returns the wall ms."""
 
         slot, chunks, pager = _exact_index(slot, self.slots, label="checkpoint slot"), self.chunks(rows), self.pager
+        kv_layers = self.kv_layers(layers)
         missing = [
             (layer, chunk)
-            for layer in range(len(pager.layout.kv))
+            for layer in kv_layers
             for chunk in range(chunks)
             if (slot, layer, chunk) not in self.kv_chunks
         ]
@@ -860,7 +889,8 @@ class Qwen38TTNNStateCheckpoints:
                 ttnn.copy_host_to_device_tensor(self.packs[slot][name], pack, cq_id=pager.cq_id)
             pager._fence()
             pager._run_unpack(0)
-            for layer, cache in enumerate(pager.layout.kv):
+            for layer in kv_layers:
+                cache = pager.layout.kv[layer]
                 for chunk in range(chunks):
                     part = ttnn.to_device(
                         self.kv_chunks[(slot, layer, chunk)], pager.mesh_device, memory_config=ttnn.DRAM_MEMORY_CONFIG

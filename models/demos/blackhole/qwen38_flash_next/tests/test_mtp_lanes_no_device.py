@@ -35,6 +35,7 @@ from types import SimpleNamespace
 import pytest
 import torch
 
+from models.demos.blackhole.qwen38_flash_next.tests import test_mtp_v2_step6_draft_no_device as step6
 from models.demos.blackhole.qwen38_flash_next.tests.test_mtp_v2_step4_rows_no_device import (
     BF16,
     FP32,
@@ -56,7 +57,6 @@ from models.demos.blackhole.qwen38_flash_next.tests.test_mtp_v2_step4_rows_no_de
     _residual_rows,
     _seed_state,
 )
-from models.demos.blackhole.qwen38_flash_next.tests import test_mtp_v2_step6_draft_no_device as step6
 from models.demos.blackhole.qwen38_flash_next.tests.test_mtp_v2_step5_verify_no_device import (
     BLOCKS,
     CONTEXT,
@@ -88,9 +88,9 @@ from models.demos.blackhole.qwen38_flash_next.ttnn import lanes as lanes_module
 from models.demos.blackhole.qwen38_flash_next.ttnn import layer as layer_module
 from models.demos.blackhole.qwen38_flash_next.ttnn import mtp as mtp_module
 from models.demos.blackhole.qwen38_flash_next.ttnn import mtp_lanes, mtp_v2
-from models.demos.blackhole.qwen38_flash_next.ttnn.layer import Qwen38TTNNLayerNamespace
 from models.demos.blackhole.qwen38_flash_next.ttnn import ple as ple_module
 from models.demos.blackhole.qwen38_flash_next.ttnn import qsa as qsa_module
+from models.demos.blackhole.qwen38_flash_next.ttnn.layer import Qwen38TTNNLayerNamespace
 
 ROOT = Path(__file__).resolve().parents[1]
 GDN_SOURCE = ROOT / "ttnn" / "gdn.py"
@@ -1182,7 +1182,10 @@ def test_kv_slab_lands_in_the_lane_in_chunks_the_cache_rows_divide(fake, lane, c
     assert slab.alive and cache.alive
 
 
-@pytest.mark.parametrize("family,axis,shape", (("compressed", 0, (1, 1, 96, 128)), ("staging", 1, (1, 1, 32, 512)), ("recurrent", 0, (1, 12, 128, 128))))
+@pytest.mark.parametrize(
+    "family,axis,shape",
+    (("compressed", 0, (1, 1, 96, 128)), ("staging", 1, (1, 1, 32, 512)), ("recurrent", 0, (1, 12, 128, 128))),
+)
 def test_pager_lane_slice_of_a_one_lane_layout_is_a_packed_copy_not_a_view_of_the_state(fake, family, axis, shape):
     """The pager's pack body slices lane u of every state tensor and releases the parts after the concat; at one lane
     (the generic-state pager of the lane server and of the lanes sweep) the slice spans the whole tensor, which the
@@ -1201,7 +1204,14 @@ def test_pager_lane_slice_of_a_one_lane_layout_is_a_packed_copy_not_a_view_of_th
     # A real lane slice of a 4-lane tensor is the lane's rows alone.
     wide = list(shape)
     wide[axis] = 4
-    lanes4 = FakeTensor([torch.arange(int(torch.tensor(wide).prod()), dtype=torch.float32).reshape(wide).to(dtype.torch) for _ in range(TP)], dtype, TILE)
+    lanes4 = FakeTensor(
+        [
+            torch.arange(int(torch.tensor(wide).prod()), dtype=torch.float32).reshape(wide).to(dtype.torch)
+            for _ in range(TP)
+        ],
+        dtype,
+        TILE,
+    )
     lane2 = lanes_module.Qwen38TTNNLanePager._slice_lane(None, lanes4, axis, 2)
     assert all(torch.equal(s, w.narrow(axis, 2, 1)) for s, w in zip(lane2.torch_shards(), lanes4.torch_shards()))
 
@@ -1522,6 +1532,57 @@ def test_state_checkpoints_restore_the_packs_and_the_kv_rows_below_the_position_
         lanes_module.Qwen38TTNNStateCheckpoints(SimpleNamespace(layout=SimpleNamespace(lanes=2)), 1, chunk_rows=64)
 
 
+def test_state_checkpoints_round_trip_only_the_named_kv_layers(fake, monkeypatch, expect_error):
+    """The lanes prepare's warm-up round trip on layer 0 (``layers=(0,)``): the packs go whole, only layer 0's KV
+    chunks are saved and written back, the other layers keep what they hold; a layer list must be distinct indices;
+    ``uniform_kv`` says whether one layer's chunk programs are every layer's."""
+
+    _install_admission_ops(fake)
+    _install_host_copies(fake, monkeypatch)
+    monkeypatch.setattr(FakeTensor, "memory_config", lambda self: "DRAM_MEMORY_CONFIG", raising=False)
+    pager = _checkpoint_pager(fake, 256, layers=2)
+    store = lanes_module.Qwen38TTNNStateCheckpoints(pager, 2, chunk_rows=64)
+    assert store.kv_layers() == (0, 1) and store.kv_layers((1,)) == (1,) and store.uniform_kv()
+    for bad in ((0, 0), (2,), (-1,), (True,)):
+        with expect_error(ValueError, "checkpoint KV layers"):
+            store.kv_layers(bad)
+    saved_kv = [[x.clone() for x in cache.torch_shards()] for cache in pager.layout.kv]
+    saved_recurrent = [x.clone() for x in pager.recurrent.locals]
+    store.save(0, 256, layers=(0,))
+    assert sorted(store.kv_chunks) == [(0, 0, chunk) for chunk in range(4)]
+    for cache in pager.layout.kv:
+        for local in cache.locals:
+            local.fill_(7.0)
+    for local in pager.recurrent.locals:
+        local.fill_(9.0)
+    store.restore(0, 256, layers=(0,))
+    assert all(torch.equal(a, b) for a, b in zip(pager.layout.kv[0].torch_shards(), saved_kv[0]))
+    assert all(torch.equal(a, torch.full_like(a, 7.0)) for a in pager.layout.kv[1].torch_shards())
+    assert all(torch.equal(a, b) for a, b in zip(pager.recurrent.locals, saved_recurrent))
+    with expect_error(RuntimeError, "holds no KV"):
+        store.restore(0, 256)  # every layer: layer 1 was never saved
+    store.release(0)
+    assert store.kv_chunks == {}
+    caches = [
+        SimpleNamespace(shape=shape, dtype="bf16", layout="rm", memory_config=lambda: "DRAM")
+        for shape in ((1, 1, 512, 1024), (1, 1, 256, 1024))
+    ]
+    uneven = SimpleNamespace(pager=SimpleNamespace(layout=SimpleNamespace(kv=caches)))
+    assert lanes_module.Qwen38TTNNStateCheckpoints.uniform_kv(uneven) is False
+
+
+def test_the_lanes_prepare_warms_the_checkpoints_on_one_layer_unless_switched_back():
+    import pathlib
+
+    from models.demos.blackhole.qwen38_flash_next.tools import qwen38_lanes_session as session_module
+
+    source = pathlib.Path(session_module.__file__).read_text()
+    assert "full = bool(os.environ.get(FULL_CHECKPOINT_WARM_VARIABLE))" in source
+    assert "layers = None if full or not store.uniform_kv() else (0,)" in source
+    assert "store.save(0, context, layers=layers)" in source and "store.restore(0, context, layers=layers)" in source
+    assert session_module.FULL_CHECKPOINT_WARM_VARIABLE == "QWEN38_LANES_FULL_CHECKPOINT_WARM"
+
+
 @pytest.mark.parametrize("lane,context", ((0, None), (2, (11, 7)), (3, (95859, 2))))
 def test_ple_lane_import_lands_the_nine_slots_and_the_context_in_one_lane(fake, lane, context):
     _install_admission_ops(fake)
@@ -1647,7 +1708,9 @@ def test_commit_verify_lanes_into_the_draft_state_leaves_the_alignment_windows_a
     lanes = 4
     module = _qsa_module(fake.ttnn)
     alignment_state, draft_state = module.allocate_lane_verify_state(lanes), module.allocate_lane_verify_state(lanes)
-    gdn_lane_constants = gdn_module.Qwen38TTNNGDNLaneRowsConstants.allocate("mesh", FakeContract(), lanes=lanes, rows=rows)
+    gdn_lane_constants = gdn_module.Qwen38TTNNGDNLaneRowsConstants.allocate(
+        "mesh", FakeContract(), lanes=lanes, rows=rows
+    )
     torch.manual_seed(9)
     history, raw_rows = _bf16(lanes, 32, 128), _bf16(lanes, 32, 128)
     history[:, 3:] = 0
@@ -1658,7 +1721,9 @@ def test_commit_verify_lanes_into_the_draft_state_leaves_the_alignment_windows_a
         target[0, 0] = raw_rows.reshape(lanes * 32, 128)
     for target in draft_state.raw_history.locals + draft_state.raw_rows.locals:
         target[...] = 5.0
-    selectors = gdn_module.build_rows_selectors_lanes(_lane_column(accepted), _lane_column([1] * lanes), gdn_lane_constants)
+    selectors = gdn_module.build_rows_selectors_lanes(
+        _lane_column(accepted), _lane_column([1] * lanes), gdn_lane_constants
+    )
     module.commit_verify_lanes(alignment_state, selectors, target=draft_state)
     for u in range(lanes):
         window = torch.cat([history[u, :3], raw_rows[u]])
@@ -1669,7 +1734,9 @@ def test_commit_verify_lanes_into_the_draft_state_leaves_the_alignment_windows_a
     assert torch.equal(alignment_state.raw_rows.torch_shards()[0][0, 0], raw_rows.reshape(lanes * 32, 128)), "raw rows"
     assert torch.all(draft_state.raw_rows.torch_shards()[0] == 5.0)
     # The a = 0 advance per lane: [h1, h2, the lane's raw row 0].
-    advance = gdn_module.build_rows_selectors_lanes(_lane_column([0] * lanes), _lane_column([1] * lanes), gdn_lane_constants)
+    advance = gdn_module.build_rows_selectors_lanes(
+        _lane_column([0] * lanes), _lane_column([1] * lanes), gdn_lane_constants
+    )
     row0 = _bf16(lanes, 128)
     for target in draft_state.raw_rows.locals:
         target[...] = 0
@@ -1714,7 +1781,13 @@ def _draft_world(fake, monkeypatch, *, drafts: int, positions, accepted):
     gdn_lane_constants = gdn_module.Qwen38TTNNGDNLaneRowsConstants.allocate("mesh", contract, lanes=lanes, rows=rows)
     lane_accept_constants = mtp_lanes.Qwen38TTNNMTPLaneConstants.build("mesh", contract, lanes=lanes, drafts=drafts)
     mlp = SimpleNamespace(
-        weights=object(), rows=1, mesh_device="mesh", mesh_contract=contract, tt_ccl=None, collective_topology=None, synchronization_policy=None
+        weights=object(),
+        rows=1,
+        mesh_device="mesh",
+        mesh_contract=contract,
+        tt_ccl=None,
+        collective_topology=None,
+        synchronization_policy=None,
     )
     layer = SimpleNamespace(
         namespace=Qwen38TTNNLayerNamespace.MTP, layer_index=0, attention=qsa, ple=None, mlp=mlp, mesh_contract=contract
@@ -1775,7 +1848,9 @@ def _draft_world(fake, monkeypatch, *, drafts: int, positions, accepted):
     model._mark_poisoned = poisoned
     seen: list[dict] = []
 
-    def forward_layer_verify_lanes(layer_, residual_, layer_state, geometry, *, prepared_ple_rows, rope_rows, qsa_inputs, selectors):
+    def forward_layer_verify_lanes(
+        layer_, residual_, layer_state, geometry, *, prepared_ple_rows, rope_rows, qsa_inputs, selectors
+    ):
         assert layer_ is layer and layer_state.attention_rows is not alignment_rows and geometry.rows == 1
         assert layer_state.attention_state is attention_state and prepared_ple_rows is None and selectors is None
         assert qsa_inputs.single_row and geometry.qsa_lane_verify_constants.rows == 1
@@ -1817,7 +1892,9 @@ def _draft_world(fake, monkeypatch, *, drafts: int, positions, accepted):
         (3, (5, 31, 32, 100, 29, 63, 60, 127), (0, 2, 1, 3, 3, 0, 2, 1)),
     ),
 )
-def test_forward_draft_lanes_is_the_eager_row_chain_per_lane_and_assembles_the_next_pass(fake, monkeypatch, drafts, positions, accepted):
+def test_forward_draft_lanes_is_the_eager_row_chain_per_lane_and_assembles_the_next_pass(
+    fake, monkeypatch, drafts, positions, accepted
+):
     lanes, rows = len(positions), drafts + 1
     accepted = [min(a, drafts) for a in accepted]
     world, model, verify, seen = _draft_world(fake, monkeypatch, drafts=drafts, positions=positions, accepted=accepted)
@@ -1901,11 +1978,19 @@ def test_lane_chain_steps_commit_then_ple_rows_then_verify_and_draft_and_reads_o
         argmaxes=argmaxes,
         alignment_argmaxes=argmaxes,
     )
-    assembled = tuple((readback.next_token[u], readback.first_draft[u], *range(50 + u, 50 + u + drafts - 1)) for u in range(lanes))
+    assembled = tuple(
+        (readback.next_token[u], readback.first_draft[u], *range(50 + u, 50 + u + drafts - 1)) for u in range(lanes)
+    )
     monkeypatch.setattr(mtp_lanes, "_validate_lane_draft_state", lambda model_, verify_, draft_: None)
-    monkeypatch.setattr(mtp_lanes, "read_lane_pass_row", lambda verify_, draft_: (calls.append("readback"), (readback, assembled))[1])
-    monkeypatch.setattr(mtp_lanes, "write_lane_ple_rows", lambda model_, verify_, tokens: calls.append(f"ple_rows:{tokens[0][0]}"))
-    monkeypatch.setattr(mtp_lanes, "write_lane_verify_inputs", lambda model_, verify_, tokens: calls.append("host_inputs"))
+    monkeypatch.setattr(
+        mtp_lanes, "read_lane_pass_row", lambda verify_, draft_: (calls.append("readback"), (readback, assembled))[1]
+    )
+    monkeypatch.setattr(
+        mtp_lanes, "write_lane_ple_rows", lambda model_, verify_, tokens: calls.append(f"ple_rows:{tokens[0][0]}")
+    )
+    monkeypatch.setattr(
+        mtp_lanes, "write_lane_verify_inputs", lambda model_, verify_, tokens: calls.append("host_inputs")
+    )
     committed_counts: list[list[int]] = []
 
     def commit_host(model_, verify_, counts):
@@ -1916,12 +2001,21 @@ def test_lane_chain_steps_commit_then_ple_rows_then_verify_and_draft_and_reads_o
     traces = mtp_lanes.Qwen38TTNNMTPLaneTraces(verify_first=11, commit=12, draft=13)
     names = {11: "verify", 12: "commit", 13: "draft"}
     chain = mtp_lanes.Qwen38TTNNMTPLaneChain(
-        model, verify, draft, traces, replay=lambda tid: calls.append(f"replay:{names[tid]}"), enqueue=lambda tid: calls.append(f"enqueue:{names[tid]}")
+        model,
+        verify,
+        draft,
+        traces,
+        replay=lambda tid: calls.append(f"replay:{names[tid]}"),
+        enqueue=lambda tid: calls.append(f"enqueue:{names[tid]}"),
     )
     record = chain.bootstrap([[1, 0, 0, 0, 0]] * lanes)
     assert calls == ["host_inputs", "enqueue:verify", "enqueue:draft", "readback"]
-    assert record.accepted == accepted and record.committed == tuple(argmaxes[u][: accepted[u] + 1] for u in range(lanes))
-    assert committed_counts == [[2, 5, 1, 3]] and record.positions == (10, 20, 30, 40) and chain.next_tokens == assembled
+    assert record.accepted == accepted and record.committed == tuple(
+        argmaxes[u][: accepted[u] + 1] for u in range(lanes)
+    )
+    assert (
+        committed_counts == [[2, 5, 1, 3]] and record.positions == (10, 20, 30, 40) and chain.next_tokens == assembled
+    )
     assert set(record.segments_ns) == {"host_inputs", "verify_enqueue", "draft_enqueue", "readback"}
     calls.clear()
     record = chain.step()
@@ -1930,12 +2024,18 @@ def test_lane_chain_steps_commit_then_ple_rows_then_verify_and_draft_and_reads_o
     chain.enqueue = None  # the blocking (segment-measuring) form
     calls.clear()
     record = chain.step()
-    assert calls[:2] == ["replay:commit", f"ple_rows:{assembled[0][0]}"] and calls[2:] == ["replay:verify", "replay:draft", "readback"]
+    assert calls[:2] == ["replay:commit", f"ple_rows:{assembled[0][0]}"] and calls[2:] == [
+        "replay:verify",
+        "replay:draft",
+        "readback",
+    ]
     assert set(record.segments_ns) == {"commit_replay", "ple_rows", "verify_replay", "draft_replay", "readback"}
     with pytest.raises(RuntimeError):  # allow-pytest.raises: a chain that ran passes cannot bootstrap again
         chain.bootstrap([[1, 0, 0, 0, 0]] * lanes)
     # A chain continuing an eager pass takes its assembled tokens and refuses the bootstrap.
-    continued = mtp_lanes.Qwen38TTNNMTPLaneChain(model, verify, draft, traces, replay=lambda tid: None, next_tokens=assembled)
+    continued = mtp_lanes.Qwen38TTNNMTPLaneChain(
+        model, verify, draft, traces, replay=lambda tid: None, next_tokens=assembled
+    )
     with pytest.raises(RuntimeError):  # allow-pytest.raises: seeded chains step
         continued.bootstrap([[1, 0, 0, 0, 0]] * lanes)
     with pytest.raises(ValueError):  # allow-pytest.raises: the seed must be B blocks of R tokens
@@ -1948,12 +2048,20 @@ def test_lane_draft_body_moves_ids_by_copy_and_orders_history_rows_and_assembly(
     classes = {node.name: node for node in tree.body if isinstance(node, ast.ClassDef)}
     body = _segment(MTP_LANES_SOURCE, functions["forward_draft_lanes"])
     history = _segment(MTP_LANES_SOURCE, functions["forward_draft_history_lanes"])
-    for forbidden in ("to_torch", "from_torch", "copy_host_to_device_tensor", "copy_device_to_host_tensor", "ttnn.matmul("):
+    for forbidden in (
+        "to_torch",
+        "from_torch",
+        "copy_host_to_device_tensor",
+        "copy_device_to_host_tensor",
+        "ttnn.matmul(",
+    ):
         assert forbidden not in body and forbidden not in history, forbidden
     assert not _loops_over_lanes(functions["forward_draft_history_lanes"])
     # The history derivation lands in the draft state with this pass's accept counts and active flags.
     assert "commit_verify_lanes(alignment.layer_state.attention_rows, selectors, target=draft.qsa_state )" in history
-    assert "build_rows_selectors_lanes(verify.accepted_lanes, verify.active_lanes, verify.gdn_lane_constants )" in history
+    assert (
+        "build_rows_selectors_lanes(verify.accepted_lanes, verify.active_lanes, verify.gdn_lane_constants )" in history
+    )
     # The steps: the a = 0 advance between rows, one real row per lane, the alignment layer over the draft state.
     order = [
         "forward_draft_history_lanes(model, verify, draft)",
@@ -1976,8 +2084,20 @@ def test_lane_draft_body_moves_ids_by_copy_and_orders_history_rows_and_assembly(
     order = ('"commit_enqueue"', '"ple_rows"', "return self._finish_pass(tokens, segments)")
     indices = [step.index(text) for text in order]
     assert indices == sorted(indices), order
-    finish = _segment(MTP_LANES_SOURCE, next(n for n in classes["Qwen38TTNNMTPLaneChain"].body if isinstance(n, ast.FunctionDef) and n.name == "_finish_pass"))
-    order = ('f"verify_{form}"', 'f"draft_{form}"', '"readback"', "commit_lane_verify_host(self.model, self.verify, [len(block) for block in committed])")
+    finish = _segment(
+        MTP_LANES_SOURCE,
+        next(
+            n
+            for n in classes["Qwen38TTNNMTPLaneChain"].body
+            if isinstance(n, ast.FunctionDef) and n.name == "_finish_pass"
+        ),
+    )
+    order = (
+        'f"verify_{form}"',
+        'f"draft_{form}"',
+        '"readback"',
+        "commit_lane_verify_host(self.model, self.verify, [len(block) for block in committed])",
+    )
     indices = [finish.index(text) for text in order]
     assert indices == sorted(indices), order
 
@@ -1998,7 +2118,13 @@ def _lifecycle_world(fake, monkeypatch, gdn_weights, positions=(10, 20, 30, 40))
     moe = SimpleNamespace(rows=lanes * rows)
     gdn_constants = gdn.allocate_rows_constants(rows)
     qsa_layer = mtp_lanes.Qwen38TTNNMTPLaneLayerState(
-        "backbone", 0, qsa.allocate_lane_state(lanes, kv_scratch_rows=scratch), qsa.allocate_lane_verify_state(lanes), None, moe, None
+        "backbone",
+        0,
+        qsa.allocate_lane_state(lanes, kv_scratch_rows=scratch),
+        qsa.allocate_lane_verify_state(lanes),
+        None,
+        moe,
+        None,
     )
     gdn_layer = mtp_lanes.Qwen38TTNNMTPLaneLayerState(
         "backbone",
@@ -2010,7 +2136,13 @@ def _lifecycle_world(fake, monkeypatch, gdn_weights, positions=(10, 20, 30, 40))
         None,
     )
     alignment_layer = mtp_lanes.Qwen38TTNNMTPLaneLayerState(
-        "mtp", 0, qsa.allocate_lane_state(lanes, kv_scratch_rows=scratch), qsa.allocate_lane_verify_state(lanes), None, moe, None
+        "mtp",
+        0,
+        qsa.allocate_lane_state(lanes, kv_scratch_rows=scratch),
+        qsa.allocate_lane_verify_state(lanes),
+        None,
+        moe,
+        None,
     )
     verify = SimpleNamespace(
         lanes=lanes,
@@ -2037,7 +2169,10 @@ def _lane_tensors(verify, lane: int) -> dict[str, list[torch.Tensor]]:
         out[name] = [x[0, 0, lane * context : (lane + 1) * context].clone() for x in state.packed_kv_cache.locals]
     for name, state in (("compressed", qsa_layer.attention_state), ("alignment_compressed", alignment.attention_state)):
         out[name] = [x[lane].clone() for x in state.compressed_index_cache.locals]
-    for name, rows_state in (("raw_history", qsa_layer.attention_rows), ("alignment_raw_history", alignment.attention_rows)):
+    for name, rows_state in (
+        ("raw_history", qsa_layer.attention_rows),
+        ("alignment_raw_history", alignment.attention_rows),
+    ):
         out[name] = [x[0, lane].clone() for x in rows_state.raw_history.locals]
     out["recurrent"] = [x[lane].clone() for x in gdn_layer.attention_state.recurrent.locals]
     out["gdn_history"] = [x[0, lane].clone() for x in gdn_layer.attention_rows.history.locals]
@@ -2078,7 +2213,9 @@ def _seed_lane(verify, lane: int, seed: int, position: int, context) -> None:
 
 
 @pytest.mark.parametrize("lane,target,position", ((2, 2, 30), (2, 0, 30), (3, 1, 100), (0, 3, 1)))
-def test_lane_image_round_trip_restores_every_family_bitwise_and_leaves_the_other_lanes(fake, monkeypatch, gdn_weights, lane, target, position):
+def test_lane_image_round_trip_restores_every_family_bitwise_and_leaves_the_other_lanes(
+    fake, monkeypatch, gdn_weights, lane, target, position
+):
     model, verify = _lifecycle_world(fake, monkeypatch, gdn_weights)
     _seed_lane(verify, lane, 300 + lane, position, (7, 8 + lane))
     for other in range(4):
@@ -2088,7 +2225,10 @@ def test_lane_image_round_trip_restores_every_family_bitwise_and_leaves_the_othe
     others_before = {u: _lane_tensors(verify, u) for u in range(4) if u not in (lane, target)}
     image = mtp_lanes.evict_lane(model, verify, lane, accepted=-1)
     assert image.position == position and image.ple_context == (7, 8 + lane) and image.accepted == -1
-    assert image.kv_rows == mtp_lanes.kv_image_rows(position, CONTEXT) and image.kv_rows % mtp_lanes.kv_scratch_rows(CONTEXT) == 0
+    assert (
+        image.kv_rows == mtp_lanes.kv_image_rows(position, CONTEXT)
+        and image.kv_rows % mtp_lanes.kv_scratch_rows(CONTEXT) == 0
+    )
     digest = image.digest()
     assert digest == mtp_lanes.evict_lane(model, verify, lane, accepted=-1).digest()  # the same state twice
     # Scramble the target lane (and the source when they differ), then re-admit the image into the target.
@@ -2100,7 +2240,15 @@ def test_lane_image_round_trip_restores_every_family_bitwise_and_leaves_the_othe
     for name in ("kv", "alignment_kv"):
         for a, b in zip(after[name], before[name]):
             assert torch.equal(a[:position], b[:position]), name
-    for name in ("compressed", "alignment_compressed", "raw_history", "alignment_raw_history", "recurrent", "gdn_history", "ple_history"):
+    for name in (
+        "compressed",
+        "alignment_compressed",
+        "raw_history",
+        "alignment_raw_history",
+        "recurrent",
+        "gdn_history",
+        "ple_history",
+    ):
         assert all(torch.equal(a, b) for a, b in zip(after[name], before[name])), name
     assert verify.positions.positions[target] == position and verify.positions.read()[target] == position
     assert verify.layers[1].ple.token_contexts[target] == (7, 8 + lane)
@@ -2135,12 +2283,22 @@ def test_lane_chain_active_mask_parks_and_admits_lanes_exactly(monkeypatch) -> N
         argmaxes=argmaxes,
         alignment_argmaxes=argmaxes,
     )
-    assembled = tuple((readback.next_token[u], readback.first_draft[u], *range(50 + u, 50 + u + drafts - 1)) for u in range(lanes))
+    assembled = tuple(
+        (readback.next_token[u], readback.first_draft[u], *range(50 + u, 50 + u + drafts - 1)) for u in range(lanes)
+    )
     monkeypatch.setattr(mtp_lanes, "_validate_lane_draft_state", lambda model_, verify_, draft_: None)
     monkeypatch.setattr(mtp_lanes, "read_lane_pass_row", lambda verify_, draft_: (readback, assembled))
     monkeypatch.setattr(mtp_lanes, "write_lane_ple_rows", lambda model_, verify_, tokens: None)
-    monkeypatch.setattr(mtp_lanes, "write_lane_active", lambda model_, verify_, active, *, commit: calls.append(("active", list(active), list(commit))))
-    monkeypatch.setattr(mtp_lanes, "write_lane_tokens", lambda model_, verify_, tokens: calls.append(("tokens", [list(b) for b in tokens])))
+    monkeypatch.setattr(
+        mtp_lanes,
+        "write_lane_active",
+        lambda model_, verify_, active, *, commit: calls.append(("active", list(active), list(commit))),
+    )
+    monkeypatch.setattr(
+        mtp_lanes,
+        "write_lane_tokens",
+        lambda model_, verify_, tokens: calls.append(("tokens", [list(b) for b in tokens])),
+    )
     counts_seen: list[list[int]] = []
 
     def commit_host(model_, verify_, counts):
