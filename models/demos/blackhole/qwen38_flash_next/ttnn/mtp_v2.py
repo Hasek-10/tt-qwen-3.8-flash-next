@@ -52,20 +52,20 @@ from typing import Any
 import torch
 
 import ttnn
+from models.demos.blackhole.qwen38_flash_next import vision_splice
 from models.demos.blackhole.qwen38_flash_next.ttnn import gdn as gdn_module
 from models.demos.blackhole.qwen38_flash_next.ttnn import qsa as qsa_module
-from models.demos.blackhole.qwen38_flash_next import vision_splice
 from models.demos.blackhole.qwen38_flash_next.ttnn.contracts import (
     CHUNK_ROW_COUNTS,
     CHUNK_ROWS,
     LONG_CHUNK_ROWS,
     MESH_SHAPE,
     Qwen38MeshContract,
+    TensorPlacement,
     is_slab_rows,
     replicate_tensor_2d_mesh_mapper,
     same_buffer,
     tensor_metadata,
-    TensorPlacement,
 )
 from models.demos.blackhole.qwen38_flash_next.ttnn.embedding import (
     SAMPLING_CANDIDATE_ROW_SHAPE,
@@ -1426,6 +1426,8 @@ def forward_verify(
         residual = _embed_rows(model, verify.token_row)
         stage("prologue")
         for layer_index in range(BACKBONE_LAYERS):
+            if model._warm_skips(layer_index):
+                continue
             residual = _forward_layer_verify(
                 model.layers[layer_index],
                 residual,
@@ -1533,6 +1535,8 @@ def capture_verify(
     Same discipline as the model's captures: ``ttnn.corruptible_allocation_scope`` and the caller's no-host-I/O
     ``guard``.  Capture records without executing, so the device state is unchanged.
     """
+
+    model._require_full_layers("capture_verify")
 
     with ttnn.corruptible_allocation_scope(model.mesh_device):
 
@@ -1648,6 +1652,8 @@ def forward_verify_head(
         residual = _embed_rows(model, verify.token_row)
         stage("prologue")
         for layer_index in range(BACKBONE_LAYERS):
+            if model._warm_skips(layer_index):
+                continue
             residual = _forward_layer_verify(
                 model.layers[layer_index],
                 residual,
@@ -1784,6 +1790,7 @@ def capture_verify_head(
     guard: Callable[[str], AbstractContextManager[Any]],
     cq_id: int = 0,
 ) -> tuple[int, Qwen38TTNNVerifyHeadOutput]:
+    model._require_full_layers("capture_verify_head")
     with ttnn.corruptible_allocation_scope(model.mesh_device):
 
         def _body():
@@ -1805,6 +1812,8 @@ def capture_verify_tail(
     cq_id: int = 0,
 ) -> tuple[int, Qwen38TTNNVerifyOutput]:
     """Capture the tail after the head whose roots it reads; the draft body is captured after this tail's output."""
+
+    model._require_full_layers("capture_verify_tail")
 
     with ttnn.corruptible_allocation_scope(model.mesh_device):
 
@@ -2024,6 +2033,8 @@ def capture_verify_sampled(
     """Capture the device-decided sampled pass as one trace; the draft body is captured after its output (the row it
     lands), the policy and the uniforms the program reads are host-written before every replay."""
 
+    model._require_full_layers("capture_verify_sampled")
+
     with ttnn.corruptible_allocation_scope(model.mesh_device):
 
         def _body():
@@ -2066,6 +2077,8 @@ def forward_commit(
         selectors = gdn_module.build_rows_selectors(verify.accepted, verify.rows_constants)
         stage("selectors")
         for layer, generic_state, layer_verify in zip(model.layers, state.layers, verify.layers):
+            if model._warm_skips(layer.layer_index):
+                continue
             if layer.ple is not None:
                 layer.ple.commit_rows(layer_verify.ple, selectors)
                 generic_state.ple.token_context = None
@@ -2096,6 +2109,7 @@ def capture_commit(
     guard: Callable[[str], AbstractContextManager[Any]],
     cq_id: int = 0,
 ) -> int:
+    model._require_full_layers("capture_commit")
     with ttnn.corruptible_allocation_scope(model.mesh_device):
 
         def _body():
@@ -2298,6 +2312,7 @@ def capture_draft_history(
     guard: Callable[[str], AbstractContextManager[Any]],
     cq_id: int = 0,
 ) -> int:
+    model._require_full_layers("capture_draft_history")
     with ttnn.corruptible_allocation_scope(model.mesh_device):
 
         def _body():
@@ -2465,6 +2480,8 @@ def capture_draft(
     derive_history: bool = True,
 ) -> int:
     """Capture the draft body (after the verify body whose readback address it reads); returns the trace id."""
+
+    model._require_full_layers("capture_draft")
 
     with ttnn.corruptible_allocation_scope(model.mesh_device):
 

@@ -38,10 +38,11 @@ locks and enforcing broker lease.
 
 from __future__ import annotations
 
+import os
 import time
 import warnings
 from collections.abc import Callable, Sequence
-from contextlib import AbstractContextManager
+from contextlib import AbstractContextManager, contextmanager
 from dataclasses import dataclass, field
 from typing import Any, NoReturn
 
@@ -121,6 +122,52 @@ EXPECTED_VOCAB_RANGES = tuple(
 # neither the host-written PLE row nor the position and the retained handoff is
 # released by that layer's release_input keyword alone.
 GENERIC_HEAD_LAYERS = 1
+
+
+# Eager warm passes through a subset of the backbone (QWEN38_WARM_LAYERS, ``warm_layer_mode``).  A layer's programs
+# depend on its type and on its role in the body, never on its weights' addresses (program-cache keys hash the op,
+# its attributes and the tensor specs), so one layer of each (role, type) compiles what all 48 would: measured
+# 2026-11-29, a full chat warm pass added programs in layers 0, 1 and 3 only (+17, +10, +16) and the chunk passes in
+# layers 0, 1 and 3 only, the other 45 calls being cache hits at 4-12 ms of host dispatch each.  Captures always
+# record the whole body (``_require_full_layers``), and misses stay forbidden after the warm, so a program a subset
+# warm left out fails the start at its capture instead of compiling at serve time.
+WARM_LAYERS_ENV = "QWEN38_WARM_LAYERS"
+WARM_LAYER_MODES = ("subset", "full")
+
+
+def warm_layer_mode(environ=None) -> str:
+    """``QWEN38_WARM_LAYERS``: "subset" (unset or empty, the default) or "full" (every warm pass runs all 48 layers)."""
+
+    value = (os.environ if environ is None else environ).get(WARM_LAYERS_ENV, "") or "subset"
+    if value not in WARM_LAYER_MODES:
+        raise ValueError(f"{WARM_LAYERS_ENV} must be one of {WARM_LAYER_MODES}, got {value!r}")
+    return value
+
+
+def warm_layer_indices(layer_types, *, head_layers: int, ple_layer: int) -> tuple[int, ...]:
+    """The backbone layers a subset warm pass runs: the first layer of each type in the HEAD and in the TAIL, the
+    first TAIL layer of each type that is neither the PLE layer nor the first TAIL layer (a plain layer), the PLE
+    layer, the first TAIL layer and the last layer."""
+
+    types = list(layer_types)
+    count = len(types)
+    if not 0 < head_layers < count or not 0 <= ple_layer < count:
+        raise ValueError(f"head_layers {head_layers} / ple_layer {ple_layer} outside {count} layers")
+    chosen = {ple_layer, head_layers, count - 1}
+    for segment in (range(head_layers), range(head_layers, count)):
+        seen = set()
+        for index in segment:
+            if types[index] not in seen:
+                seen.add(types[index])
+                chosen.add(index)
+    plain = set()
+    for index in range(head_layers, count):
+        if index not in (ple_layer, head_layers) and types[index] not in plain:
+            plain.add(types[index])
+            chosen.add(index)
+    return tuple(sorted(chosen))
+
+
 GENERIC_TRACE_PARTS_SINGLE = ("body",)
 GENERIC_TRACE_PARTS_SPLIT = ("head", "tail")
 
@@ -2302,6 +2349,38 @@ class Qwen38TTNNTextModel:
                 raise RuntimeError(f"HEAD/TAIL handoff {handoff.name}: actual {actual} vs expected {expected}")
             self.mesh_contract.validate_tensor(tensor, placement=TensorPlacement.HIDDEN_SHARDED, shard_dim=3)
 
+    def warm_layer_indices(self) -> tuple[int, ...]:
+        """:func:`warm_layer_indices` for this model's 48 layers (0, 1, 2, 3, 47 for the 3 GDN + 1 QSA pattern)."""
+
+        return warm_layer_indices(
+            [layer.layer_type for layer in self.layers], head_layers=GENERIC_HEAD_LAYERS, ple_layer=PLE_CHECKPOINT_LAYER
+        )
+
+    @contextmanager
+    def warm_layer_subset(self, layer_indices):
+        """Inside: the eager generic decode and chunk bodies run only ``layer_indices`` of the backbone (the others are
+        skipped: their state is not touched and the residual passes them unchanged).  For eager warm passes from a
+        state they reset or leave consistent; a capture refuses to start while a subset is active."""
+
+        indices = frozenset(int(index) for index in layer_indices)
+        if not indices or not all(0 <= index < BACKBONE_LAYERS for index in indices):
+            raise ValueError(f"warm layer subset must name backbone layers, got {sorted(indices)}")
+        previous = getattr(self, "_warm_layer_subset", None)
+        self._warm_layer_subset = indices
+        try:
+            yield indices
+        finally:
+            self._warm_layer_subset = previous
+
+    def _warm_skips(self, layer_index: int) -> bool:
+        subset = getattr(self, "_warm_layer_subset", None)
+        return subset is not None and layer_index not in subset
+
+    def _require_full_layers(self, operation: str) -> None:
+        subset = getattr(self, "_warm_layer_subset", None)
+        if subset is not None:
+            raise RuntimeError(f"{operation} records the whole body; a warm layer subset {sorted(subset)} is active")
+
     def forward_decode_generic_head(
         self,
         prepared: Qwen38TTNNPreparedDecodeInputs,
@@ -2320,6 +2399,8 @@ class Qwen38TTNNTextModel:
         try:
             residual = self._embed_residual_from_device_token(prepared.device_token)
             for layer_index in range(GENERIC_HEAD_LAYERS):
+                if self._warm_skips(layer_index):
+                    continue
                 layer, layer_state = self.layers[layer_index], state.layers[layer_index]
                 residual = layer.forward_decode_generic(
                     residual, layer_state, prepared_ple=None, rope=None, qsa_position=None
@@ -2374,6 +2455,8 @@ class Qwen38TTNNTextModel:
                 rope, qsa_position = self._position_derive(self, state)
             residual = head.residual
             for layer_index in range(GENERIC_HEAD_LAYERS, BACKBONE_LAYERS):
+                if self._warm_skips(layer_index):
+                    continue
                 layer, layer_state = self.layers[layer_index], state.layers[layer_index]
                 first_tail_layer = layer_index == GENERIC_HEAD_LAYERS
                 residual = layer.forward_decode_generic(
@@ -2474,6 +2557,8 @@ class Qwen38TTNNTextModel:
         before the error propagates (a synchronize inside an open capture is a
         TT_FATAL and the mesh close then hangs), then the process must exit.
         """
+
+        self._require_full_layers("capture_decode_generic")
 
         if phase_observer is not None and not callable(phase_observer):
             raise TypeError("capture phase observer must be callable")
@@ -3045,6 +3130,8 @@ class Qwen38TTNNTextModel:
                 chunk_state.token_row, feature_rows=chunk_state.feature_rows.tensor
             )
             for layer_index in range(BACKBONE_LAYERS):
+                if self._warm_skips(layer_index):
+                    continue
                 layer = self.layers[layer_index]
                 residual = layer.forward_chunk_generic(
                     residual,
@@ -3095,6 +3182,8 @@ class Qwen38TTNNTextModel:
         caller's no-host-I/O ``guard``.  Capture records without executing, so the device state is unchanged.
         ``gdn_step_anchor`` is baked into the trace: every replay commits the GDN state through the re-anchor.
         """
+
+        self._require_full_layers("capture_prefill_chunk")
 
         with ttnn.corruptible_allocation_scope(self.mesh_device):
             trace_id = ttnn.begin_trace_capture(self.mesh_device, cq_id=cq_id)
@@ -3539,6 +3628,8 @@ class Qwen38TTNNTextModel:
         row's residue and every GDN lane state's ring phase must be ``residue`` (the residue rule made concrete);
         capture records without executing, so the host bookkeeping advances as if the body ran while the device
         state is unchanged.  A body failure poisons this owner and leaves the capture open; the process must exit."""
+
+        self._require_full_layers("capture_decode_lanes")
 
         if phase_observer is not None and not callable(phase_observer):
             raise TypeError("capture phase observer must be callable")
