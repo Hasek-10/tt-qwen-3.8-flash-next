@@ -277,3 +277,21 @@ def test_the_builder_constructs_the_background_cache_and_cancels_it_on_failure()
     source = (PACKAGE / "ttnn" / "builder.py").read_text(encoding="utf-8")
     assert "bf4_cache = Qwen38BF4BackgroundCache(routed_cache_root, bf4_identity, mesh_contract)" in source
     assert "cancel_background_verification" in _method_source("_close_resident_after_build_failure")
+
+
+def test_the_construction_does_not_wait_for_the_hashes_before_the_target_build():
+    # construct_live_decode_diagnostic attached every BF4 record right after the inventory, which waited 5.2 s for
+    # every background hash before the dense weights could build (2026-11-29, wl-warm2); it must skip that while the
+    # background verification is active and leave it to the target build.
+    source = (PACKAGE / "tools" / "live_decode_diagnostic.py").read_text(encoding="utf-8")
+    tree = ast.parse(source)
+    function = next(
+        n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n.name == "construct_live_decode_diagnostic"
+    )
+    body = ast.get_source_segment(source, function)
+    start = body.index('"before-diagnostic-record-attachment"')
+    end = body.index('"after-diagnostic-record-attachment"')
+    block = body[start:end]
+    guard = block.index("background_verification_active")
+    assert guard < block.index("require_complete_backbone_bf4()") and guard < block.index("require_bf4_layers(")
+    assert "if not getattr(builder.bf4_cache" in block

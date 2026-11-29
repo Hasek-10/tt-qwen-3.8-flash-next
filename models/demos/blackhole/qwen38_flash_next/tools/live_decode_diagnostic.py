@@ -897,12 +897,16 @@ def construct_live_decode_diagnostic(
 
     if require_complete:
         _mark(marker, "before-diagnostic-record-attachment")
-        backbone = builder.require_complete_backbone_bf4()
-        mtp = builder.require_bf4_layers(namespace="mtp", layer_indices=(0,))
-        if len(backbone) != BACKBONE_LAYERS or len(mtp) != 1:
-            raise LiveDecodeDiagnosticError(
-                f"real builder attached {len(backbone)} backbone and {len(mtp)} MTP records, expected 48/1"
-            )
+        # With the BF4 layers verifying in the background (ttnn/bf4_background.py), attaching their records here would
+        # wait for every hash before the dense weights could build; the target build attaches them after its preload
+        # instead (wait_background_verification, then require_complete_backbone_bf4), and the MTP build its layer.
+        if not getattr(builder.bf4_cache, "background_verification_active", lambda: False)():
+            backbone = builder.require_complete_backbone_bf4()
+            mtp = builder.require_bf4_layers(namespace="mtp", layer_indices=(0,))
+            if len(backbone) != BACKBONE_LAYERS or len(mtp) != 1:
+                raise LiveDecodeDiagnosticError(
+                    f"real builder attached {len(backbone)} backbone and {len(mtp)} MTP records, expected 48/1"
+                )
         _mark(marker, "after-diagnostic-record-attachment")
     return Qwen38LiveDecodeConstruction(
         prepared=prepared,
