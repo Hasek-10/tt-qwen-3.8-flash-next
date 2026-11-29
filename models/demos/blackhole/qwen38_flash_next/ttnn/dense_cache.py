@@ -70,6 +70,9 @@ DENSE_CACHE_SOURCES = (
     f"{_Q38}/ttnn/prefill_dense.py",
     f"{_Q38}/ttnn/qsa.py",
     f"{_Q38}/ttnn/verification_ledger.py",  # reached from Qwen38IOCache (its trust ledger); shapes no bytes
+    f"{_Q38}/ttnn/vision_layout.py",  # the vision tower's device layout, which ttnn/vision_weights.py caches
+    f"{_Q38}/ttnn/vision_weights.py",
+    f"{_Q38}/vision_reference.py",  # VisionTowerConfig: the layout's geometry
     "ttnn/ttnn/operations/core.py",
 )
 # The shared libraries behind ``ttnn._ttnn`` that convert, tilize, pack and serialize (``_ttnn.so`` itself is the

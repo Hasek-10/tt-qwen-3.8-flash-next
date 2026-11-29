@@ -213,7 +213,8 @@ class _FakeTower:
 
     instances: list["_FakeTower"] = []
 
-    def __init__(self, mesh_device, state_dict, config):
+    def __init__(self, mesh_device, state_dict, config, *, weight_cache_dir=None):
+        self.weight_cache_dir = weight_cache_dir
         self.loaded = False
         self.freed = False
         self.prewarmed: list[int] = []

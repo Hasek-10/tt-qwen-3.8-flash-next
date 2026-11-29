@@ -113,6 +113,7 @@ from models.demos.blackhole.qwen38_flash_next.ttnn.qsa import (
     validate_qsa_cache_capacity,
 )
 from models.demos.blackhole.qwen38_flash_next.ttnn.vision_residency import VISION_ROW_BUCKETS, Qwen38VisionResidency
+from models.demos.blackhole.qwen38_flash_next.ttnn.vision_weights import VISION_WEIGHTS_DIRECTORY
 from models.tt_transformers.tt.ccl import TT_CCL
 from ttnn import parallel_load
 
@@ -964,6 +965,8 @@ class Qwen38TTNNBuilder:
             dram_view=dram_view,
             reserved_bytes_per_bank=reserved_bytes_per_bank,
             buckets=tuple(buckets),
+            # the tower's device weights cached with the dense components (``ttnn/vision_weights.py``)
+            weight_cache_dir=Path(self.component_cache_root) / VISION_WEIGHTS_DIRECTORY,
         )
         return self.vision_residency
 
