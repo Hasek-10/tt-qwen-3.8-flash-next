@@ -66,6 +66,7 @@ from models.demos.blackhole.qwen38_flash_next.tools import qwen38_reference_corp
 from models.demos.blackhole.qwen38_flash_next.tools import qwen38_sampling_step as sampling_step
 from models.demos.blackhole.qwen38_flash_next.tools import qwen38_vision_inputs as vision_inputs
 from models.demos.blackhole.qwen38_flash_next.tools import resident_decode, runtime_admission
+from models.demos.blackhole.qwen38_flash_next.tools import warmup_profile as warmup_profile_module
 from models.demos.blackhole.qwen38_flash_next.tools.checkpoint_budget import vision_resident_layout
 from models.demos.blackhole.qwen38_flash_next.tools.evidence_records import (
     append_marker,
@@ -2760,9 +2761,13 @@ def main() -> int:
         except (ValueError, hardware_profiles.HardwareProfileError) as error:
             raise SystemExit(f"--device-nodes {args.device_nodes!r}: {error}") from error
 
+    warmup_profile = warmup_profile_module.from_environment(os.environ)  # None unless QWEN38_WARMUP_PROFILE
+
     def marker(phase: str) -> None:
         append_marker(args.phase_log, phase)
         _log("phase", phase=phase)
+        if warmup_profile is not None:
+            warmup_profile.marker(phase)
 
     for name, expected in (
         ("TT_VISIBLE_DEVICES", hardware_profile.visible_devices),
