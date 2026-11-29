@@ -28,6 +28,9 @@
 #   --lanes-conversations N --lanes only: keep up to N conversations' prompt state in host memory (1..64; a request
 #                           with tools or a past assistant turn saves one, its next turn resumes it and prefills only
 #                           the new tokens; about 0.2 GB per conversation plus 0.2 GB per 4,096 tokens)
+#   --device-socket PATH    --lanes only: run the device daemon of the two-process server instead of an HTTP port
+#                           (the lane scheduler on this Unix socket; tools/run_qwen38_chat_frontend.sh serves HTTP
+#                           against it and restarts in seconds; docs/QUIETBOX2.md)
 #   --stall-seconds N       a request with no completed device step for N seconds ends the server with exit 1 so a
 #                           supervisor restarts it (default 300; every decode step, prefill event and admission from
 #                           the queue restarts the clock, so a long prompt never trips it); 0 disables the watchdog
@@ -69,6 +72,7 @@ usage() { sed -n '2,/^[^#]/s/^# \{0,1\}//p' "$0" >&2; exit 2; }  # the comment b
 profile= instance=0 devices= checkpoint= cache_root= allocated_context=32768 mtp= port=8000 host=0.0.0.0 long_chunks=
 prefill_slab= lanes= lanes_stall_budget= lanes_prefix_reuse= lanes_conversations=
 acceptance= acceptance_prompts= require_json_96= prepare_only= bf4_stage_limit= bf4_corpus= bf4_corpus_verification=
+device_socket=
 serve_seconds= python= validate_only= prefill_mode=chunked sampling=1 stall_seconds=300
 agreement_reference= agreement_parts= agreement_full_logits=
 while [[ $# -gt 0 ]]; do
@@ -87,6 +91,7 @@ while [[ $# -gt 0 ]]; do
         --lanes-stall-budget) lanes_stall_budget=${2-}; shift 2 ;;
         --lanes-prefix-reuse) lanes_prefix_reuse=1; shift ;;
         --lanes-conversations) lanes_conversations=${2-}; shift 2 ;;
+        --device-socket) device_socket=${2-}; shift 2 ;;
         --stall-seconds) stall_seconds=${2-}; shift 2 ;;
         --port) port=${2-}; shift 2 ;;
         --host) host=${2-}; shift 2 ;;
@@ -125,10 +130,11 @@ done
 [[ -z "$lanes_conversations" || "$lanes_conversations" =~ ^([1-9]|[1-5][0-9]|6[0-4])$ ]] \
     || die "--lanes-conversations takes 1..64, got $lanes_conversations"
 [[ -z "$lanes_conversations" || -n "$lanes" ]] || die "--lanes-conversations needs --lanes"
+[[ -z "$device_socket" || -n "$lanes" ]] || die "--device-socket needs --lanes (the daemon serves the lane scheduler)"
 [[ -z "$lanes" ]] || sampling=  # the lanes resolve by argmax: the server refuses --sampling beside --lanes
 [[ -z "${TT_METAL_HOME:-}" || "$(cd -- "$TT_METAL_HOME" && pwd -P)" == "$REPO_ROOT" ]] \
     || die "TT_METAL_HOME=$TT_METAL_HOME is not this checkout ($REPO_ROOT); unset it or run that checkout's launcher"
-for name in checkpoint cache_root acceptance_prompts bf4_corpus bf4_corpus_verification python agreement_reference agreement_full_logits; do
+for name in checkpoint cache_root acceptance_prompts bf4_corpus bf4_corpus_verification python agreement_reference agreement_full_logits device_socket; do
     [[ -z "${!name}" || "${!name}" == /* ]] || printf -v "$name" '%s/%s' "$PWD" "${!name}"
 done
 cd "$REPO_ROOT"  # from here on the real ttnn package comes first, not the model's own ttnn/
@@ -228,6 +234,7 @@ fi
 [[ -z "$lanes_stall_budget" ]] || args+=(--lanes-stall-budget "$lanes_stall_budget")
 [[ -z "$lanes_prefix_reuse" ]] || args+=(--lanes-prefix-reuse)
 [[ -z "$lanes_conversations" ]] || args+=(--lanes-conversations "$lanes_conversations")
+[[ -z "$device_socket" ]] || args+=(--serve-device-socket "$device_socket")
 [[ -z "$long_chunks" ]] || args+=(--long-chunks)
 if [[ -n "$prefill_slab" ]]; then
     [[ "$prefill_slab" =~ ^[0-9]+$ && $((prefill_slab % 128)) == 0 && "$prefill_slab" -ge 256 && "$prefill_slab" -le 4096 ]] \

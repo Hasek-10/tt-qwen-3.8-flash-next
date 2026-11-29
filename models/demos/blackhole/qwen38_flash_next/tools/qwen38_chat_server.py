@@ -34,6 +34,7 @@ from __future__ import annotations
 
 import argparse
 import collections
+import functools
 import hashlib
 import http.server
 import itertools
@@ -49,6 +50,7 @@ import threading
 import time
 import traceback
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, Callable, Mapping, Sequence
 from urllib.parse import unquote, urlsplit
 
@@ -62,6 +64,7 @@ from models.demos.blackhole.qwen38_flash_next.chat import (
 )
 from models.demos.blackhole.qwen38_flash_next.tools import hardware_profiles
 from models.demos.blackhole.qwen38_flash_next.tools import qwen38_chat_protocol as protocol
+from models.demos.blackhole.qwen38_flash_next.tools import qwen38_device_link as device_link
 from models.demos.blackhole.qwen38_flash_next.tools import qwen38_reference_corpus as reference_corpus
 from models.demos.blackhole.qwen38_flash_next.tools import qwen38_sampling_step as sampling_step
 from models.demos.blackhole.qwen38_flash_next.tools import qwen38_vision_inputs as vision_inputs
@@ -861,6 +864,9 @@ class Qwen38ChatHTTPServer(http.server.ThreadingHTTPServer):
             if self.lanes_thread is not None:
                 self.lanes_thread.join(timeout=seconds)
                 return not self.lanes_thread.is_alive() and self.lanes.fatal is None
+            wait_drained = getattr(self.lanes, "wait_drained", None)  # the front end's remote scheduler
+            if wait_drained is not None:
+                return wait_drained(seconds) and self.lanes.fatal is None
             return True
         with self.turnstile:
             return self.turnstile.wait_for(lambda: not self.busy, timeout=seconds)
@@ -2660,6 +2666,15 @@ def _parser() -> argparse.ArgumentParser:
         "restore it and prefill the rest (pinned at start on the json record; docs/SERVER.md)",
     )
     parser.add_argument(
+        "--serve-device-socket",
+        type=Path,
+        default=None,
+        metavar="PATH",
+        help="--lanes only: the device daemon of the two-process server (tools/qwen38_device_link.py): everything up "
+        "to READY as the lanes server, then the lane scheduler on this Unix socket instead of an HTTP port; the front "
+        "end (tools/qwen38_chat_frontend.py) serves HTTP and restarts without touching the device",
+    )
+    parser.add_argument(
         "--lanes-conversations",
         type=int,
         default=0,
@@ -2751,6 +2766,8 @@ def main() -> int:
         raise SystemExit(f"--lanes-conversations takes 0..{LANES_CONVERSATIONS_MAX}, got {args.lanes_conversations}")
     if args.lanes_conversations and lanes_switch is None:
         raise SystemExit("--lanes-conversations needs --lanes (the checkpoints are the lanes admission's)")
+    if args.serve_device_socket is not None and lanes_switch is None:
+        raise SystemExit("--serve-device-socket needs --lanes (the daemon serves the lane scheduler)")
     if args.lanes_conversations and args.prefill_mode != "chunked":
         raise SystemExit("--lanes-conversations needs --prefill-mode chunked (a checkpoint splits the chunked prefill)")
     # The 128-row chunks are the served default of the chunked prefill (bitwise the 32-row chunks; the 560-token chat
@@ -2940,6 +2957,8 @@ def main() -> int:
         # the vision tower's residency: decided and made in the chain's warm hook (ttnn/vision_residency), None until then
         "vision": None,
         "fused_kernels": sorted(fused.enabled_names()),
+        # the two-process server's device daemon: its Unix socket (None: the one-process server's HTTP port)
+        "device_socket": None if args.serve_device_socket is None else str(args.serve_device_socket),
         # What a seed reproduces against: the source head and the runtime; with the pass loop drafting for sampled
         # requests the draw order is the pass's, so the switch and k are part of the identity.
         "system_fingerprint": f"{runtime['head'][:12]}-{runtime['extension_sha256'][:12]}"
@@ -2970,9 +2989,10 @@ def main() -> int:
     signal.signal(signal.SIGTERM, _handle_stop_signal)
     signal.signal(signal.SIGINT, _handle_stop_signal)
     started_ns = time.perf_counter_ns()
-    mesh = chain = server = None
+    mesh = chain = server = link = lanes_thread = None
     lanes_session = None
     scheduler = None
+    driver = SimpleNamespace(fatal=None)  # the daemon's lane driver records its failure here
     if lanes_switch is not None:
         from models.demos.blackhole.qwen38_flash_next.tools.qwen38_lanes_session import Qwen38LanesSession
 
@@ -2988,7 +3008,16 @@ def main() -> int:
             queue_limit=args.queue_limit,
             stall_budget_seconds=args.lanes_stall_budget,
         )
-    if not (args.prepare_only or args.sampling_discriminator):
+    if args.serve_device_socket is not None and not (args.prepare_only or args.sampling_discriminator):
+        # The daemon's socket is claimed where the port would be: a live daemon on the path fails the start here.
+        link = device_link.Qwen38DeviceLinkServer(
+            args.serve_device_socket, scheduler, max_prompt_tokens=resident_context.context_limit
+        )
+        try:
+            link.bind()
+        except (OSError, device_link.Qwen38DeviceLinkError) as error:
+            raise SystemExit(f"--serve-device-socket {args.serve_device_socket}: {error}") from error
+    elif not (args.prepare_only or args.sampling_discriminator):
         # The port is claimed before the minutes of mesh open, captures and replay: a taken port fails here.
         try:
             server = Qwen38ChatHTTPServer(
@@ -3143,6 +3172,11 @@ def main() -> int:
             if lanes_session is not None:
                 # the driver thread runs the resident tower inside an image admission (the lanes session's "tower" segment)
                 lanes_session.tower = server.vision_prompt_for
+        elif link is not None:
+            # the HTTP server's tower path, on the daemon's residency (it reads ``self.vision`` alone)
+            lanes_session.tower = functools.partial(
+                Qwen38ChatHTTPServer.vision_prompt_for, SimpleNamespace(vision=vision_state["residency"])
+            )
         if os.environ.get(DEVICE_ACCEPT_DUMP_VARIABLE):
             session.device_accept_dump = Path(os.environ[DEVICE_ACCEPT_DUMP_VARIABLE])
             session.device_accept_dump.mkdir(parents=True, exist_ok=True)
@@ -3355,7 +3389,7 @@ def main() -> int:
                 **{key: value for key, value in result.items() if key not in ("rows", "greedy", "sampled")},
             )
             report["status"] = "stopped"
-        else:
+        elif link is None:
             server.session = session
             server.dram_after_captures = report["chain"]["dram_after_captures"]
             if lanes_session is not None:
@@ -3444,6 +3478,99 @@ def main() -> int:
                 if server.drain(DRAIN_SECONDS) and not session.poisoned:
                     uncertain = False
                     report["status"] = "stopped"
+        else:
+            # The two-process server's device daemon: the lane scheduler on the socket instead of the HTTP port.
+            lanes_thread = threading.Thread(
+                target=_run_lanes_driver, args=(scheduler, lanes_session, driver), name="lane-driver", daemon=True
+            )
+            lanes_thread.start()
+            vision_info = device_link.vision_link_info(vision_state["residency"])
+
+            def link_info() -> dict[str, Any]:
+                return {
+                    "system_fingerprint": summary["system_fingerprint"],
+                    "mtp_drafts_admitted": list(mtp_drafts_admitted),
+                    "dram_after_captures": report["chain"]["dram_after_captures"],
+                    "session": {
+                        "allocated_context": session.allocated_context,
+                        "context_limit": session.context_limit,
+                        "prefill_mode": session.prefill_mode,
+                        "chunk_trace_available": session.chunk_trace_available,
+                        "mtp": None if session.mtp is None else session.mtp.summary(),
+                        "mtp_drafts": None if session.mtp is None else session.mtp.drafts,
+                        "mtp_chains": {
+                            str(drafts): mtp.summary() for drafts, mtp in sorted(session.mtp_chains.items())
+                        },
+                        "program_cache_entries": chain.program_cache_entries,
+                        "requests_served": session.requests_served,
+                        "last_tokens_per_second": session.last_tokens_per_second,
+                    },
+                    "lanes": {
+                        "lanes": scheduler.lanes,
+                        "drafts": scheduler.drafts,
+                        "queue_limit": scheduler.queue_limit,
+                        "status": scheduler.status(),
+                    },
+                    "vision": vision_info,
+                    "daemon": {"pid": os.getpid(), "evidence": str(evidence), "ready": ready_marker.is_file()},
+                }
+
+            def link_status() -> dict[str, Any]:
+                return {"lanes": scheduler.status(), "fatal": link.fatal_message, "connections": link.connection_count}
+
+            link.start(info=link_info, status=link_status)
+            daemon_record = {
+                "pid": os.getpid(),
+                "mode": summary["mode"],
+                "role": "device_daemon",
+                "device_socket": str(args.serve_device_socket),
+                "utc": utc_now(),
+                "startup_seconds": (time.perf_counter_ns() - started_ns) / 1e9,
+                "capture_ms": chain.capture_ms,
+                "allocated_context": chain.allocated_context,
+                "free_bytes_per_bank": report["chain"]["dram_after_captures"]["free_bytes_per_bank"],
+                "acceptance_gate_pass": None if not records else report["acceptance"]["gate_pass"],
+                "mtp": report["chain"]["mtp"],
+                "mtp_drafts_admitted": list(mtp_drafts_admitted),
+                "dense_cache": report["chain"]["dense_cache"],
+                "verification": report["chain"].get("verification"),
+                "vision": summary["vision"],
+                "lanes": {**lanes_session.summary(), "queue_limit": args.queue_limit},
+                "system_fingerprint": summary["system_fingerprint"],
+            }
+            ready_marker.write_text(json.dumps(daemon_record, sort_keys=True) + "\n", encoding="utf-8")
+            marker("device-daemon-ready")
+            _log("ready", **daemon_record, model=MODEL_ID)
+            try:
+                # The daemon's watch: a stop signal (raised here), the lane driver's failure, or the stall watchdog
+                # (the one-process server's handler heartbeat runs it; here the daemon owns the device and runs it).
+                while True:
+                    time.sleep(0.5)
+                    failure = driver.fatal or scheduler.fatal
+                    if failure is None and args.stall_seconds is not None:
+                        lanes_status = scheduler.status()
+                        silent = lanes_status["seconds_since_progress"]
+                        if lanes_status["active"] and silent > args.stall_seconds:
+                            failure = Qwen38ChatChainError(
+                                f"the lanes made no progress for {silent:.1f} s (--stall-seconds {args.stall_seconds})"
+                            )
+                            _log("stalled", seconds_since_progress=silent, stall_seconds=args.stall_seconds)
+                    if failure is not None:
+                        link.announce_fatal(failure)
+                        raise failure
+            except Qwen38ChatServerStop:
+                # The drain: no new front ends (the connected ones close, their requests end ``disconnected``), the
+                # lanes end every request with ``shutdown`` at the next pass boundary, the chain is released once the
+                # driver has left its loop.
+                uncertain = True
+                report["status"] = "stopped_mid_request"
+                _log("draining", active=scheduler.active_count, waiting=scheduler.waiting_count, seconds=DRAIN_SECONDS)
+                link.close()
+                scheduler.stop()
+                lanes_thread.join(timeout=DRAIN_SECONDS)
+                if not lanes_thread.is_alive() and scheduler.fatal is None and not session.poisoned:
+                    uncertain = False
+                    report["status"] = "stopped"
     except Qwen38ChatServerStop as stop:
         if report["status"] != "stopped":
             report["error"] = f"{type(stop).__name__}: {stop}"
@@ -3457,17 +3584,23 @@ def main() -> int:
                 or (scheduler is not None and scheduler.fatal is not None)
             )
         )
+        uncertain = uncertain or (
+            link is not None and scheduler is not None and (scheduler.fatal is not None or scheduler.active_count > 0)
+        )
         report["error"] = f"{type(error).__name__}: {error}"
         report["traceback"] = traceback.format_exc()
         _log("failed", error=report["error"])
     finally:
         if server is not None:
             server.server_close()
+        if link is not None:
+            link.close()
         if scheduler is not None and scheduler.running:
             scheduler.stop()
-            if server is not None and server.lanes_thread is not None:
-                server.lanes_thread.join(timeout=DRAIN_SECONDS)
-                uncertain = uncertain or server.lanes_thread.is_alive()
+            thread = server.lanes_thread if server is not None else lanes_thread
+            if thread is not None:
+                thread.join(timeout=DRAIN_SECONDS)
+                uncertain = uncertain or thread.is_alive()
         # The runner's cleanup: a failure mid-loop leaves queue and trace ownership
         # uncertain; then the mesh is closed without release work.
         if lanes_session is not None and not uncertain:
@@ -3508,7 +3641,9 @@ def main() -> int:
             cleanup_errors=cleanup_errors,
             uncertain_boundary=uncertain,
             requests_served=(
-                None
+                scheduler.requests_done
+                if link is not None and scheduler is not None
+                else None
                 if server is None or server.session is None
                 else (server.session.requests_served if scheduler is None else scheduler.requests_done)
             ),
