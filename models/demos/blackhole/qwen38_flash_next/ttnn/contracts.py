@@ -10,6 +10,7 @@ uploads, cache loads, layout changes, and collectives.
 
 from __future__ import annotations
 
+import functools
 import operator
 from dataclasses import dataclass, field
 from enum import Enum
@@ -156,6 +157,68 @@ def _shape_tuple(
 
 def _placement_name(value) -> str:
     return type(value).__name__
+
+
+# Native fast paths for the per-tensor checks.  The model validates a tensor's topology after most of its device
+# operations, and the field-by-field checks below iterate TTNN containers element by element (a nanobind call per
+# element): about 1.8 s of host time over a start's warm passes and trace captures.  Each fast path accepts only what
+# the field-by-field check accepts, compared natively in one call; anything else, including every test double and
+# every alias the exact-integer checks refuse, takes the field-by-field path, which raises the detailed error.
+_TOPOLOGY_CLASSES = ("TensorTopology", "MeshShape", "PlacementReplicate", "PlacementShard", "MeshCoordinate")
+
+
+@functools.lru_cache(maxsize=None)
+def _native_topology(classes: tuple, shard_dim: int | None):
+    """The one ``ttnn.TensorTopology`` ``validate_tensor`` accepts for a placement: distribution ``MESH_SHAPE``,
+    mesh coordinates ``(0, 0) .. (0, TP_SIZE - 1)`` in order, and placements ``(Replicate, Replicate)``
+    (``shard_dim`` None) or ``(Replicate, Shard(shard_dim))``.  ``TensorTopology ==`` compares exactly those three
+    fields (tensor_topology.cpp ``operator==``; a placement variant compares its kind and shard dim)."""
+
+    topology, mesh_shape, replicate, shard, coordinate = classes  # keyed by the classes: a stand-in builds its own
+    second = replicate() if shard_dim is None else shard(shard_dim)
+    return topology(
+        mesh_shape(*MESH_SHAPE),
+        [replicate(), second],
+        [coordinate(0, column) for column in range(TP_SIZE)],
+    )
+
+
+def _native_type(name: str) -> type | None:
+    """``ttnn.<name>`` when it is the bound class (a test may stand a fake in for it; the check then iterates)."""
+
+    value = getattr(ttnn, name, None)
+    return value if isinstance(value, type) else None
+
+
+def _native_topology_matches(topology, placement, shard_dim) -> bool:
+    topology_type = _native_type("TensorTopology")
+    if topology_type is None or not isinstance(topology, topology_type) or not isinstance(placement, TensorPlacement):
+        return False
+    if placement in (TensorPlacement.REPLICATED, TensorPlacement.LOCAL_PARTIAL):
+        expected_dim = None
+    elif type(shard_dim) is int:
+        expected_dim = shard_dim
+    else:
+        return False
+    try:
+        expected = _native_topology(tuple(getattr(ttnn, name, None) for name in _TOPOLOGY_CLASSES), expected_dim)
+    except Exception:  # noqa: BLE001 - no native topology for this dim: the field-by-field check decides
+        return False
+    return topology == expected
+
+
+def _native_mesh_matches(mesh_device, physical_ids: tuple[int, ...]) -> bool:
+    shape_type = _native_type("MeshShape")
+    shape = mesh_device.shape
+    if shape_type is None or not isinstance(shape, shape_type) or shape != shape_type(*MESH_SHAPE):
+        return False
+    count = mesh_device.get_num_devices()
+    if type(count) is not int or count != TP_SIZE:
+        return False
+    ids = mesh_device.get_device_ids()
+    if type(ids) is not list or len(ids) != TP_SIZE or any(type(value) is not int for value in ids):
+        return False
+    return tuple(ids) == physical_ids
 
 
 def tensor_metadata(tensor) -> str:
@@ -309,6 +372,8 @@ class Qwen38MeshContract:
         object.__setattr__(self, "physical_ids", canonical_physical_ids)
 
     def validate_mesh(self, mesh_device) -> None:
+        if _native_mesh_matches(mesh_device, self.physical_ids):
+            return
         actual_shape = _shape_tuple(mesh_device.shape, label="opened mesh shape")
         if actual_shape != MESH_SHAPE:
             raise RuntimeError(f"opened mesh shape {actual_shape} does not match leased {self.mesh_shape}")
@@ -344,6 +409,8 @@ class Qwen38MeshContract:
                 raise RuntimeError(f"{placement.value} tensor is not device resident")
             self.validate_mesh(device)
         topology = tensor.tensor_topology()
+        if _native_topology_matches(topology, placement, shard_dim):
+            return
         distribution_shape = _shape_tuple(
             topology.distribution_shape(),
             label=f"{placement.value} tensor distribution shape",

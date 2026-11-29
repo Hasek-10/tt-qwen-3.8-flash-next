@@ -192,6 +192,141 @@ def test_native_integer_protocol_values_remain_accepted() -> None:
     )
 
 
+# --- native fast paths: the same verdicts as the field-by-field checks -----------
+
+
+class _NativeMesh:
+    """A mesh whose shape is a real ``ttnn.MeshShape``, so ``validate_mesh`` may take its native path."""
+
+    def __init__(self, *, shape=(1, 4), count=4, physical_ids=None) -> None:
+        self.shape = ttnn.MeshShape(*shape)
+        self.count = count
+        self.physical_ids = list(PHYSICAL_IDS) if physical_ids is None else physical_ids
+
+    def get_num_devices(self):
+        return self.count
+
+    def get_device_ids(self):
+        return self.physical_ids
+
+
+class _NativeTensor:
+    def __init__(self, topology, mesh=None) -> None:
+        self.topology = topology
+        self.mesh = mesh if mesh is not None else _NativeMesh()
+
+    def device(self):
+        return self.mesh
+
+    def tensor_topology(self):
+        return self.topology
+
+
+def _topology(distribution, placements, coords):
+    return ttnn.TensorTopology(
+        ttnn.MeshShape(*distribution), list(placements), [ttnn.MeshCoordinate(*coord) for coord in coords]
+    )
+
+
+def _native_topologies():
+    replicate, shard = ttnn.PlacementReplicate, ttnn.PlacementShard
+    row = [(0, column) for column in range(4)]
+    return {
+        "replicated": _topology((1, 4), [replicate(), replicate()], row),
+        "shard3": _topology((1, 4), [replicate(), shard(3)], row),
+        "shard2": _topology((1, 4), [replicate(), shard(2)], row),
+        "shard-1": _topology((1, 4), [replicate(), shard(-1)], row),
+        "shard-first-axis": _topology((1, 4), [shard(3), replicate()], row),
+        "reversed-coords": _topology((1, 4), [replicate(), shard(3)], list(reversed(row))),
+        "column-mesh": _topology((4, 1), [replicate(), shard(3)], [(column, 0) for column in range(4)]),
+        "two-devices": _topology((1, 2), [replicate(), replicate()], row[:2]),
+    }
+
+
+_VALIDATE_ARGUMENTS = (
+    (TensorPlacement.REPLICATED, None),
+    (TensorPlacement.LOCAL_PARTIAL, None),
+    (TensorPlacement.REPLICATED, 3),
+    (TensorPlacement.HIDDEN_SHARDED, 3),
+    (TensorPlacement.HIDDEN_SHARDED, 2),
+    (TensorPlacement.HIDDEN_SHARDED, -1),
+    (TensorPlacement.HIDDEN_SHARDED, None),
+    (TensorPlacement.HIDDEN_SHARDED, True),
+    (TensorPlacement.HIDDEN_SHARDED, _BoundInteger(3)),
+    (TensorPlacement.KV_PAIR_GROUPED, 3),
+    (TensorPlacement.VOCAB_SHARDED, 1 << 40),
+)
+
+
+def _verdict(call):
+    try:
+        call()
+    except Exception as error:  # noqa: BLE001 - the verdict is the exception's type and text
+        return type(error).__name__, str(error)
+    return "accepted", ""
+
+
+def _field_by_field(monkeypatch):
+    monkeypatch.setattr(contracts_module, "_native_topology_matches", lambda *args: False)
+    monkeypatch.setattr(contracts_module, "_native_mesh_matches", lambda *args: False)
+
+
+@pytest.mark.parametrize("name", sorted(_native_topologies()))
+def test_native_topology_path_gives_the_field_by_field_verdict(name, monkeypatch) -> None:
+    contract = Qwen38MeshContract(PHYSICAL_IDS)
+    tensor = _NativeTensor(_native_topologies()[name])
+    calls = [
+        (lambda placement=placement, dim=dim: contract.validate_tensor(tensor, placement=placement, shard_dim=dim))
+        for placement, dim in _VALIDATE_ARGUMENTS
+    ]
+    native = [_verdict(call) for call in calls]
+    with monkeypatch.context() as patch:
+        _field_by_field(patch)
+        reference = [_verdict(call) for call in calls]
+    assert native == reference
+
+
+def test_native_topology_path_accepts_the_canonical_forms_without_iterating() -> None:
+    topologies = _native_topologies()
+    match = contracts_module._native_topology_matches
+    assert match(topologies["replicated"], TensorPlacement.REPLICATED, None)
+    assert match(topologies["replicated"], TensorPlacement.LOCAL_PARTIAL, 3)
+    assert match(topologies["shard3"], TensorPlacement.HIDDEN_SHARDED, 3)
+    assert match(topologies["shard-1"], TensorPlacement.HIDDEN_SHARDED, -1)
+    # Refused natively and left to the field-by-field check, which raises the detailed error or accepts.
+    assert not match(topologies["shard3"], TensorPlacement.HIDDEN_SHARDED, True)
+    assert not match(topologies["shard3"], TensorPlacement.HIDDEN_SHARDED, _BoundInteger(3))
+    assert not match(topologies["shard3"], TensorPlacement.HIDDEN_SHARDED, None)
+    assert not match(topologies["shard3"], "hidden_sharded", 3)
+    assert not match(_Topology(), TensorPlacement.HIDDEN_SHARDED, 3)
+    assert not match(topologies["reversed-coords"], TensorPlacement.HIDDEN_SHARDED, 3)
+
+
+@pytest.mark.parametrize(
+    "mesh_kwargs",
+    (
+        {},
+        {"shape": (4, 1)},
+        {"shape": (1, 2)},
+        {"count": 3},
+        {"count": True},
+        {"physical_ids": [1, 0, 2, 3]},
+        {"physical_ids": (0, 1, 2, 3)},
+        {"physical_ids": [True, 1, 2, 3]},
+        {"physical_ids": [0, 1, 2]},
+    ),
+)
+def test_native_mesh_path_gives_the_field_by_field_verdict(mesh_kwargs, monkeypatch) -> None:
+    contract = Qwen38MeshContract(PHYSICAL_IDS)
+    mesh = _NativeMesh(**mesh_kwargs)
+    native = _verdict(lambda: contract.validate_mesh(mesh))
+    with monkeypatch.context() as patch:
+        _field_by_field(patch)
+        reference = _verdict(lambda: contract.validate_mesh(mesh))
+    assert native == reference
+    assert contracts_module._native_mesh_matches(mesh, PHYSICAL_IDS) == (native == ("accepted", "") and not mesh_kwargs)
+
+
 # --- device position counter (position-generic decode body) ---------------------
 
 
