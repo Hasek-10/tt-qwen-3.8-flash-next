@@ -97,8 +97,7 @@ had a median of 2.2 s and a 90th percentile of 18.5 s (2026-10-30 to 10-31).
    models/demos/blackhole/qwen38_flash_next/tools/run_qwen38_chat_server.sh \
        --profile qb2 --host 127.0.0.1 --port 8000 --allocated-context 65536 \
        --mtp 4 --lanes 6 --prefill-slab 2048 --lanes-prefix-reuse --lanes-conversations 20 \
-       --checkpoint /data/Qwen3.8-Flash-Next --cache-root /data/qwen38-cache \
-       --acceptance --require-json-96
+       --checkpoint /data/Qwen3.8-Flash-Next --cache-root /data/qwen38-cache
    ```
 
    | Flag | Why |
@@ -108,9 +107,10 @@ had a median of 2.2 s and a 90th percentile of 18.5 s (2026-10-30 to 10-31).
    | `--prefill-slab 2048` | long prompts prefill in 2,048-row slabs |
    | `--lanes-prefix-reuse` | the shared system prompt and tools are read once |
    | `--lanes-conversations 20` | one checkpoint per agent: 0.2 GB of host memory each plus 0.2 GB per 4k tokens held, up to 68 GB at 64k |
-   | `--acceptance --require-json-96` | the server replays the reference prompts and refuses to serve unless they match the CPU 96/96, the reuse pins included |
+   | no `--acceptance` | the start skips the reference replays, 38 s of a warm start; *Startup acceptance* below says when to add `--acceptance --require-json-96` |
 
-3. **Wait for ready.** The log prints `"event": "ready"` after about 5 minutes. The first start at a new window
+3. **Wait for ready.** The log prints `"event": "ready"` about 23 s after a warm start (39 s from a cold
+   page cache, 61 s with `--acceptance`). The first start at a new window
    builds that window's caches under `--cache-root` (about 10 GB, once). Then `curl -s 127.0.0.1:8000/health` and
    `curl -s 127.0.0.1:8000/v1/models`; the second reports the window clients should use.
 4. **Run it as a service** so a crash restarts it from a clean device:
@@ -126,7 +126,7 @@ had a median of 2.2 s and a 90th percentile of 18.5 s (2026-10-30 to 10-31).
    WorkingDirectory=/data/flash-next
    ExecStartPre=-/usr/bin/python3 -I /data/flash-next/models/demos/blackhole/qwen38_flash_next/tools/reset_if_needed.py \
        --cache-root /data/qwen38-cache --smi /home/ttuser/.tenstorrent-venv/bin/tt-smi
-   ExecStart=/data/flash-next/models/demos/blackhole/qwen38_flash_next/tools/run_qwen38_chat_server.sh --profile qb2 --host 127.0.0.1 --port 8000 --allocated-context 65536 --mtp 4 --lanes 6 --prefill-slab 2048 --lanes-prefix-reuse --lanes-conversations 20 --checkpoint /data/Qwen3.8-Flash-Next --cache-root /data/qwen38-cache --acceptance --require-json-96
+   ExecStart=/data/flash-next/models/demos/blackhole/qwen38_flash_next/tools/run_qwen38_chat_server.sh --profile qb2 --host 127.0.0.1 --port 8000 --allocated-context 65536 --mtp 4 --lanes 6 --prefill-slab 2048 --lanes-prefix-reuse --lanes-conversations 20 --checkpoint /data/Qwen3.8-Flash-Next --cache-root /data/qwen38-cache
    Restart=on-failure
    RestartSec=30
    TimeoutStopSec=180
@@ -150,6 +150,24 @@ had a median of 2.2 s and a 90th percentile of 18.5 s (2026-10-30 to 10-31).
    conversation with a tool defined. Pause any other client first: its six agents take all six lanes.
 
 ## Startup options
+
+### Startup acceptance (off by default)
+
+`--acceptance --require-json-96` replays the shipped CPU greedy records before READY: the twelve study records and
+the slab record through the single stream (24.4 s), the same records through the lane scheduler against that replay
+(10.1 s), then the prefix-reuse and conversation pins on the `json` record (1.8 s and 1.7 s). The server refuses to
+serve unless `json` matches the CPU 96/96 and every pin holds. That is 38 s of a 61 s warm start, so the commands
+above leave it off: a warm start reaches READY in 23.5 s (four starts, 23.35 to 23.60 s, against three with it at
+61.37 to 61.53 s; a cold page cache 38.7 s; 2026-11-29). The replies are the same either way: 11 text requests
+(sequential and six at once) and 16 image requests answered identically with and without it, the program cache
+held 1,744 entries after them both ways, and the first request after READY was not slower (0.54 s against 0.59 s).
+
+Without it a start still refuses on the checks that replay no prompt: a cache that fails its verification, a
+program-cache miss after the captures (forbidden from then on), and lane DRAM growth over the admission's estimate.
+What it no longer catches before READY is a numerical regression, a change in the code, tt-metal, the firmware or a
+cache that moves the greedy stream. Start once with `--acceptance --require-json-96` after any such change; READY's
+`acceptance_gate_pass` is then `true` (without the replay it is `null`). `tools/load_timing/time_warm_start.fish`
+follows the commands above; `Q38_ACCEPTANCE=1` adds the replay.
 
 ### Verification between starts
 
