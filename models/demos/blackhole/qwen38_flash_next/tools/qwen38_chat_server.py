@@ -194,6 +194,15 @@ class Qwen38ChatServerStop(RuntimeError):
     """SIGTERM or SIGINT: the launcher's timeout or the user; a clean shutdown."""
 
 
+def _dense_cache_record(builder) -> dict | None:
+    """What the dense caches were keyed by (None for a builder without one, e.g. a test double)."""
+
+    identity = getattr(builder, "dense_cache", None)
+    if identity is None:
+        return None
+    return {**identity.summary(), "key": getattr(builder, "dense_cache_key", None)}
+
+
 def _handle_stop_signal(signum: int, _frame: Any) -> None:
     raise Qwen38ChatServerStop(f"chat server received signal {signum}")
 
@@ -3172,6 +3181,8 @@ def main() -> int:
             "dram_workers_fallback": chain.construction.builder.decode_dram_workers_fallback,
             "dram_workers_placement": chain.construction.builder.decode_dram_workers_placement,
             "dense_weight_dtype": chain.construction.builder.dense_weight_plan.describe(),
+            # the dense component / model-I/O cache identity (ttnn/dense_cache.py): content revision, root key, digests
+            "dense_cache": _dense_cache_record(chain.construction.builder),
             "mtp": (
                 None
                 if chain.mtp is None
@@ -3355,6 +3366,7 @@ def main() -> int:
                 "dram_workers_fallback": report["chain"]["dram_workers_fallback"],
                 "dram_workers_placement": report["chain"].get("dram_workers_placement"),
                 "dense_weight_dtype": report["chain"]["dense_weight_dtype"],
+                "dense_cache": report["chain"]["dense_cache"],
                 "route": list(hardware_profile.route),
                 "route_derivation": route_derivation["route_derivation"],
                 "mode": summary["mode"],

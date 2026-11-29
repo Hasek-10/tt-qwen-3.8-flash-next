@@ -56,6 +56,11 @@ from models.demos.blackhole.qwen38_flash_next.ttnn.bf4 import (
     qualify_live_bf4_ring,
 )
 from models.demos.blackhole.qwen38_flash_next.ttnn.contracts import MESH_SHAPE, Qwen38MeshContract, is_slab_rows
+from models.demos.blackhole.qwen38_flash_next.ttnn.dense_cache import (
+    DenseCacheIdentity,
+    dense_cache_root_key,
+    resolve_dense_cache_identity,
+)
 from models.demos.blackhole.qwen38_flash_next.ttnn.decode_matmul import (  # noqa: E402  (the placement source, READY)
     TWO_READER_QUALIFIED_DTYPES,
     DenseWeightPlan,
@@ -482,12 +487,15 @@ class Qwen38LiveBuildIdentity:
                 f"{RESIDENT_QSA_CACHE_CAPACITIES}, got {allocated_context}"
             )
 
-    @property
-    def key(self) -> str:
+    def key_payload(self) -> dict[str, Any]:
         payload = asdict(self)
         if self.decode_dram_workers_per_bank == 1:
             del payload["decode_dram_workers_per_bank"]  # the one-reader caches keep the identity they were built under
-        return _payload_key(payload)
+        return payload
+
+    @property
+    def key(self) -> str:
+        return _payload_key(self.key_payload())
 
 
 @dataclass(frozen=True)
@@ -845,14 +853,18 @@ class Qwen38TTNNBuilder:
             decode_dram_workers_per_bank=decode_dram_workers_per_bank,
         )
 
-        # The component and model-I/O caches receive a root namespaced by the complete builder identity (the
-        # runtime digest, the live ring, the allocated context); component-specific paths add their own layer/block
-        # key.  The routed BF4 cache is keyed by its own identity only (checkpoint, converter sources, mesh, ring): the
-        # expert bytes depend neither on the allocated context nor on the rest of the runtime, so one conversion serves
-        # every context and survives a runtime rebuild.
-        component_cache_root = cache_roots.component_weights / live_identity.key
+        # The component and model-I/O caches receive a root namespaced by the builder identity with the commit replaced
+        # by the dense content revision (ttnn/dense_cache.py: the converter sources' and the loaded native libraries'
+        # digests; the runtime digest, the live ring and the allocated context stay), so a commit that leaves the dense
+        # bytes alone reuses them; QWEN38_DENSE_CACHE_KEY=commit restores the commit key.  Component-specific paths add
+        # their own layer/block key under the same revision.  The routed BF4 cache is keyed by its own identity only
+        # (checkpoint, converter sources, mesh, ring): the expert bytes depend neither on the allocated context nor on
+        # the rest of the runtime, so one conversion serves every context and survives a runtime rebuild.
+        dense_cache = resolve_dense_cache_identity(provenance)
+        dense_cache_key = dense_cache_root_key(live_identity.key_payload(), dense_cache, legacy_key=live_identity.key)
+        component_cache_root = cache_roots.component_weights / dense_cache_key
         routed_cache_root = cache_roots.routed_bf4
-        io_cache_root = cache_roots.model_io / live_identity.key
+        io_cache_root = cache_roots.model_io / dense_cache_key
         bf4_identity = BF4CacheIdentity(
             checkpoint_revision=provenance.checkpoint_revision,
             checkpoint_config_sha256=provenance.checkpoint_config_sha256,
@@ -870,7 +882,7 @@ class Qwen38TTNNBuilder:
             checkpoint_config_sha256=provenance.checkpoint_config_sha256,
             checkpoint_file_manifest_sha256=provenance.checkpoint_file_manifest_sha256,
             checkpoint_hash_manifest_sha256=provenance.checkpoint_hash_manifest_sha256,
-            tt_metal_revision=provenance.tt_metal_sha,
+            tt_metal_revision=dense_cache.revision,
             ttnn_runtime_sha256=provenance.ttnn_runtime_sha256,
             mesh_shape=tuple(mesh_contract.mesh_shape),
             physical_ids=mesh_contract.physical_ids,
@@ -895,6 +907,8 @@ class Qwen38TTNNBuilder:
         )
         self.dense_weight_plan = dense_weight_plan
         self.identity = live_identity
+        self.dense_cache: DenseCacheIdentity = dense_cache
+        self.dense_cache_key = dense_cache_key
         self.component_cache_root = component_cache_root
         self.bf4_cache = bf4_cache
         self.io_cache = Qwen38IOCache(io_cache_root, io_identity, mesh_contract)
@@ -1102,7 +1116,7 @@ class Qwen38TTNNBuilder:
             namespace=namespace,
             layer_index=layer_index,
             block=block,
-            tt_metal_sha=self.provenance.tt_metal_sha,
+            tt_metal_sha=self.dense_cache.revision,
         )
         if (weights.namespace, weights.layer_index, weights.block) != (namespace, layer_index, block):
             raise RuntimeError("constructed GR weight identity differs from its requested checkpoint slot")
@@ -1178,7 +1192,7 @@ class Qwen38TTNNBuilder:
                         self.placement,
                         self.component_cache_root,
                         layer_index=layer.layer_index,
-                        tt_metal_sha=self.provenance.tt_metal_sha,
+                        tt_metal_sha=self.dense_cache.revision,
                         block=block,
                         weight_dtype=weight_dtypes.get(kind, "bf16"),
                     )
@@ -1193,7 +1207,7 @@ class Qwen38TTNNBuilder:
             self.component_cache_root,
             namespace=namespace,
             layer_index=layer_index,
-            tt_metal_sha=self.provenance.tt_metal_sha,
+            tt_metal_sha=self.dense_cache.revision,
             shared_dtype=self.dense_weight_plan.dtype("shared_expert"),
         )
         return Qwen38TTNNMoE(
@@ -1218,7 +1232,7 @@ class Qwen38TTNNBuilder:
                 self.mesh_contract,
                 self.component_cache_root,
                 layer_index=spec.layer_index,
-                tt_metal_sha=self.provenance.tt_metal_sha,
+                tt_metal_sha=self.dense_cache.revision,
                 projection_dtype=self.dense_weight_plan.dtype("gdn"),
                 decode_dram_workers_per_bank=self.decode_dram_workers_per_bank,
             )
@@ -1238,7 +1252,7 @@ class Qwen38TTNNBuilder:
             self.mesh_contract,
             self.component_cache_root,
             layer_index=spec.layer_index,
-            tt_metal_sha=self.provenance.tt_metal_sha,
+            tt_metal_sha=self.dense_cache.revision,
             weight_dtype=self.dense_weight_plan.dtype("qsa"),
         )
         if (weights.source_kind, weights.layer_index) != ("backbone", spec.layer_index):
@@ -1264,7 +1278,7 @@ class Qwen38TTNNBuilder:
             self.mesh_device,
             self.mesh_contract,
             self.component_cache_root,
-            tt_metal_sha=self.provenance.tt_metal_sha,
+            tt_metal_sha=self.dense_cache.revision,
         )
         if weights.layer_index != PLE_LAYER:
             raise RuntimeError(f"constructed PLE weights belong to layer {weights.layer_index}, expected 1")
@@ -1338,7 +1352,7 @@ class Qwen38TTNNBuilder:
             self.mesh_contract,
             self.component_cache_root,
             namespace=namespace,
-            tt_metal_sha=self.provenance.tt_metal_sha,
+            tt_metal_sha=self.dense_cache.revision,
             weight_dtype=self.dense_weight_plan.dtype("final_mixer"),
         )
         if weights.namespace != namespace:
@@ -1466,7 +1480,7 @@ class Qwen38TTNNBuilder:
                 self.mesh_device,
                 self.mesh_contract,
                 self.component_cache_root,
-                tt_metal_sha=self.provenance.tt_metal_sha,
+                tt_metal_sha=self.dense_cache.revision,
                 ttnn_runtime_sha256=self.provenance.ttnn_runtime_sha256,
                 projection_dtype=self.dense_weight_plan.dtype("mtp"),
             )
@@ -1483,7 +1497,7 @@ class Qwen38TTNNBuilder:
                 self.mesh_contract,
                 self.component_cache_root,
                 mtp_layer_index=0,
-                tt_metal_sha=self.provenance.tt_metal_sha,
+                tt_metal_sha=self.dense_cache.revision,
                 weight_dtype=self.dense_weight_plan.dtype("qsa"),
             )
             if (attention_weights.source_kind, attention_weights.layer_index) != ("mtp", 0):
