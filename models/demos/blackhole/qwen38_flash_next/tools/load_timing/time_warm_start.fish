@@ -10,6 +10,7 @@
 #   TT_PARALLEL_LOAD, TT_PARALLEL_LOAD_WORKERS, TT_PARALLEL_LOAD_LOOKAHEAD, TT_PARALLEL_LOAD_PREFETCH_BYTES pass through.
 # --cold drops the Linux page cache first (asks for sudo), so the disk is measured rather than RAM.
 # Every start resets the boards with tt-smi -r first, like the systemd unit (Q38_NO_RESET=1 skips it).
+# Before that it refuses while another process has a chip open (chips_free.py; Q38_NO_CHIP_CHECK=1 skips it).
 
 argparse cold -- $argv; or exit 2
 if test (count $argv) -lt 1
@@ -32,6 +33,21 @@ set -l launcher models/demos/blackhole/qwen38_flash_next/tools/run_qwen38_chat_s
 test -x $launcher; or begin
     echo "run this from the repository root ($launcher not found)" >&2
     exit 2
+end
+
+# Refuse while anything else holds a chip: chips_free.py takes and drops an exclusive trylock on each device, which
+# also sees holders a /proc scan cannot (root, containers). Older copies of these tools have no chips_free.py; the
+# check is then skipped with a warning. Q38_NO_CHIP_CHECK=1 skips it.
+if not set -q Q38_NO_CHIP_CHECK
+    set -l chips_free (dirname (status filename))/chips_free.py
+    if test -f $chips_free
+        python3 -I $chips_free; or begin
+            echo "[$label] a Tenstorrent device is in use or unavailable; stop its process first (Q38_NO_CHIP_CHECK=1 skips this check)" >&2
+            exit 1
+        end
+    else
+        echo "[$label] warning: $chips_free not found; starting without the chip check" >&2
+    end
 end
 
 if set -q _flag_cold
