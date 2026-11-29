@@ -530,3 +530,126 @@ def test_one_http_request_answers_the_same_in_process_and_across_the_link(daemon
         remote.close()
     for name in ("local.jsonl", "remote.jsonl"):
         assert (tmp_path / name).read_text(encoding="utf-8").count("chat-request") == 2  # both ledgers were written
+
+
+# --------------------------------------------------------------------------- the front end's stop
+
+
+def test_the_front_end_waits_for_every_response_to_be_written() -> None:
+    import http.client
+    import http.server
+
+    from models.demos.blackhole.qwen38_flash_next.tools import qwen38_chat_frontend as frontend
+
+    release = threading.Event()
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):  # noqa: N802 - the stdlib's name
+            assert release.wait(WAIT)
+            body = b"the whole response"
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *args):
+            pass
+
+    class Server(frontend._HandlersWritten, http.server.ThreadingHTTPServer):
+        daemon_threads = True  # as the chat server's
+
+    server = Server(("127.0.0.1", 0), Handler)
+    threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True).start()
+    replies: list[bytes] = []
+
+    def fetch() -> None:
+        connection = http.client.HTTPConnection("127.0.0.1", server.server_address[1], timeout=WAIT)
+        connection.request("GET", "/")
+        replies.append(connection.getresponse().read())
+        connection.close()
+
+    client = threading.Thread(target=fetch, daemon=True)
+    try:
+        client.start()
+        deadline = time.monotonic() + WAIT
+        while server.handlers_in_flight == 0:
+            assert time.monotonic() < deadline, "the request never reached its handler"
+            time.sleep(0.01)
+        assert server.handlers_in_flight == 1
+        assert not server.wait_handlers(0.2)  # a response still being written: the wait runs out and says so
+        release.set()
+        assert server.wait_handlers(WAIT)
+        assert server.handlers_in_flight == 0
+        client.join(WAIT)
+        assert replies == [b"the whole response"]
+    finally:
+        release.set()
+        server.shutdown()
+        server.server_close()
+
+
+def test_the_front_end_serves_with_its_own_http_server() -> None:
+    from models.demos.blackhole.qwen38_flash_next.tools import qwen38_chat_frontend as frontend
+    from models.demos.blackhole.qwen38_flash_next.tools import qwen38_chat_server as server_module
+
+    assert issubclass(frontend.Qwen38FrontendHTTPServer, server_module.Qwen38ChatHTTPServer)
+    assert frontend.Qwen38FrontendHTTPServer.__mro__.index(frontend._HandlersWritten) < (
+        frontend.Qwen38FrontendHTTPServer.__mro__.index(server_module.Qwen38ChatHTTPServer)
+    )
+    assert server_module.Qwen38ChatHandler.protocol_version == "HTTP/1.0"  # a connection handled = a response written
+    source = (TOOLS / "qwen38_chat_frontend.py").read_text(encoding="utf-8")
+    assert "server = Qwen38FrontendHTTPServer(" in source and "server_module.Qwen38ChatHTTPServer(" not in source
+
+
+@pytest.mark.skipif(not CHECKPOINT.is_dir(), reason="QWEN38_CHECKPOINT: the pinned tokenizer files")
+def test_a_stream_in_flight_at_the_front_ends_stop_gets_its_finish_before_the_drain_returns(daemon, tmp_path) -> None:
+    import http.client
+
+    from models.demos.blackhole.qwen38_flash_next.tools import qwen38_chat_frontend as frontend
+    from models.demos.blackhole.qwen38_flash_next.tools import qwen38_chat_server as server_module
+
+    template = server_module.Qwen38OfficialChatTemplate(CHECKPOINT)
+    running = daemon(lanes=4, device=_Device(4, step_seconds=0.02))
+    remote = running.remote()
+    server = frontend.Qwen38FrontendHTTPServer(
+        ("127.0.0.1", 0),
+        link.frontend_session(running.info(), template),
+        ledger=tmp_path / "requests.jsonl",
+        system_fingerprint="fake-daemon",
+        lanes=remote,
+    )
+    threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True).start()
+    events: list[dict] = []
+    first = threading.Event()
+
+    def stream() -> None:
+        body = {
+            "model": server_module.MODEL_ID,
+            "messages": [{"role": "user", "content": "A long story"}],
+            "max_tokens": 1500,  # within the fake chain's 4096 context
+            "stream": True,
+            "ignore_eos": True,
+        }
+        connection = http.client.HTTPConnection("127.0.0.1", server.server_address[1], timeout=WAIT)
+        connection.request("POST", "/v1/chat/completions", json.dumps(body), {"Content-Type": "application/json"})
+        response = connection.getresponse()
+        for raw in response:
+            line = raw.decode("utf-8").strip()
+            if line.startswith("data: {"):
+                events.append(json.loads(line[6:]))
+                first.set()
+        connection.close()
+
+    client = threading.Thread(target=stream, daemon=True)
+    try:
+        client.start()
+        assert first.wait(WAIT), "the stream never started"
+        assert server.drain(WAIT)
+        assert server.handlers_in_flight == 0  # every response was written before the drain returned
+        client.join(WAIT)
+        finishes = [choice.get("finish_reason") for event in events for choice in event.get("choices", [])]
+        assert any(finishes), events[-3:]
+        assert any((event.get("qwen38") or {}).get("finish") == "shutdown" for event in events), events[-3:]
+    finally:
+        server.server_close()
+        remote.close()

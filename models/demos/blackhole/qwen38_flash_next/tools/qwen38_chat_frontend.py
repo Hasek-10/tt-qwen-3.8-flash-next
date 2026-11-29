@@ -21,6 +21,7 @@ import json
 import os
 import signal
 import sys
+import threading
 import time
 import traceback
 from pathlib import Path
@@ -31,6 +32,62 @@ from models.demos.blackhole.qwen38_flash_next.tools import qwen38_device_link as
 
 LOOPBACK_HOSTS = ("127.0.0.1", "::1", "localhost")
 CONNECT_TIMEOUT_SECONDS = 900.0  # a daemon that is starting reaches READY in about a minute (with --acceptance)
+
+
+class _HandlersWritten:
+    """For a ``ThreadingHTTPServer``: counts the connections being handled, and ``wait_handlers`` waits for them.
+
+    The chat server's handler threads are daemon threads, so a process that ends with one still writing cuts its
+    response: a request in flight at a stop got its last tokens and its finish ``shutdown`` from the daemon, and the
+    client got neither (2026-11-29, one stop in three). The one-process server's drain is followed by the release of
+    the chain, which takes longer than any final write; this process has nothing after its drain. The handler speaks
+    HTTP/1.0 and closes each connection, so a connection handled is a response written."""
+
+    def __init__(self, *args, **kwargs) -> None:
+        self._handlers = 0
+        self._handlers_changed = threading.Condition()
+        super().__init__(*args, **kwargs)
+
+    def process_request(self, request, client_address) -> None:
+        # counted here, on the serving thread, so a connection accepted before the stop is counted before the drain
+        with self._handlers_changed:
+            self._handlers += 1
+        try:
+            super().process_request(request, client_address)
+        except BaseException:
+            self._handler_done()
+            raise
+
+    def process_request_thread(self, request, client_address) -> None:
+        try:
+            super().process_request_thread(request, client_address)
+        finally:
+            self._handler_done()
+
+    def _handler_done(self) -> None:
+        with self._handlers_changed:
+            self._handlers -= 1
+            self._handlers_changed.notify_all()
+
+    @property
+    def handlers_in_flight(self) -> int:
+        with self._handlers_changed:
+            return self._handlers
+
+    def wait_handlers(self, seconds: float) -> bool:
+        with self._handlers_changed:
+            return self._handlers_changed.wait_for(lambda: self._handlers == 0, timeout=max(0.0, seconds))
+
+
+class Qwen38FrontendHTTPServer(_HandlersWritten, server_module.Qwen38ChatHTTPServer):
+    """The lanes server's HTTP server whose drain also waits for every response to be written, within its time."""
+
+    def drain(self, seconds: float) -> bool:
+        deadline = time.monotonic() + seconds
+        drained = super().drain(seconds)
+        if not self.wait_handlers(deadline - time.monotonic()):
+            server_module._log("drain_handlers_unfinished", handlers=self.handlers_in_flight)
+        return drained
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -93,7 +150,7 @@ def main(argv: list[str] | None = None) -> int:
         info = remote.info
         session = device_link.frontend_session(info, template)
         try:
-            server = server_module.Qwen38ChatHTTPServer(
+            server = Qwen38FrontendHTTPServer(
                 (args.host, args.port),
                 session,
                 ledger=evidence / "requests.jsonl",
