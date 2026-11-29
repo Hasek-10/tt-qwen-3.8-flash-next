@@ -878,8 +878,11 @@ def test_rope_table_rows_equal_the_per_position_host_rope_bitwise(monkeypatch) -
     assert torch.equal(host_rows["block_start_cos"], expected_cos[:, :, 4092:4093])
     assert torch.equal(host_rows["block_start_sin"], expected_sin[:, :, 4092:4093])
     build = inspect.getsource(Qwen38TTNNRoPETable.build)
-    assert "_host_rope(position, inverse_frequency) for position in range(allocated_context)" in build
-    assert "torch.outer(torch.arange" not in build
+    assert "hosts = _rope_host_tables(inverse_frequency, allocated_context, cache_dir)" in build
+    rows = inspect.getsource(model_module._rope_rows_by_position)  # built, or stored by a start that built them so
+    assert "_host_rope(position, inverse_frequency) for position in range(allocated_context)" in rows
+    for source in (build, rows, inspect.getsource(model_module._rope_host_tables)):
+        assert "torch.outer(torch.arange" not in source
 
 
 @pytest.mark.parametrize("context", (0, 33, 262144 + 32, True, 4096.0))

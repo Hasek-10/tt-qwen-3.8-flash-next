@@ -38,12 +38,15 @@ locks and enforcing broker lease.
 
 from __future__ import annotations
 
+import hashlib
 import os
+import tempfile
 import time
 import warnings
 from collections.abc import Callable, Sequence
 from contextlib import AbstractContextManager, contextmanager
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any, NoReturn
 
 import torch
@@ -367,6 +370,80 @@ def _host_rope(position: int, inverse_frequency: torch.Tensor) -> tuple[torch.Te
     return mrope.rope_row(position, inverse_frequency)
 
 
+# The resident RoPE tables are built one ``_host_rope`` row at a time (the batched ``torch.outer`` path may differ in the
+# last bit): 65,536 rows, about 0.7 s of a warm start's state allocation (2026-11-29).  A start whose builder names a
+# cache directory stores the two BF16 host tables once and loads them afterwards, keyed by everything that decides
+# their bits: the format below, ``mrope.py`` (``rope_row`` and ``rope_inverse_frequency``), the torch release and its
+# CPU kernel capability, the inverse frequencies and the row count.  A loaded table must also equal ``_host_rope`` on
+# four rows; anything else builds the rows as before.
+ROPE_TABLE_CACHE_FORMAT = 1
+_ROPE_SPOT_CHECK_ROWS = 4
+
+
+def _rope_table_cache_key(inverse_frequency: torch.Tensor, allocated_context: int) -> str:
+    digest = hashlib.sha256()
+    digest.update(f"qwen38-rope-table/v{ROPE_TABLE_CACHE_FORMAT}\0".encode())
+    digest.update(Path(mrope.__file__).read_bytes())
+    for part in (torch.__version__, torch.backends.cpu.get_cpu_capability(), str(allocated_context), str(QSA_ROPE_DIM)):
+        digest.update(part.encode() + b"\0")
+    digest.update(inverse_frequency.detach().to(torch.float32).contiguous().numpy().tobytes())
+    return digest.hexdigest()
+
+
+def _rope_rows_by_position(
+    inverse_frequency: torch.Tensor, allocated_context: int
+) -> tuple[torch.Tensor, torch.Tensor]:
+    rows = [_host_rope(position, inverse_frequency) for position in range(allocated_context)]
+    return torch.cat([cos for cos, _ in rows], dim=2), torch.cat([sin for _, sin in rows], dim=2)
+
+
+def _rope_host_tables(
+    inverse_frequency: torch.Tensor, allocated_context: int, cache_dir: Path | None
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """The BF16 ``[1, 1, allocated_context, 64]`` cos / sin host tables, row ``p`` exactly ``_host_rope(p)``."""
+
+    if cache_dir is None:
+        return _rope_rows_by_position(inverse_frequency, allocated_context)
+    path = Path(cache_dir) / f"rope-{_rope_table_cache_key(inverse_frequency, allocated_context)}.pt"
+    expected = (1, 1, allocated_context, QSA_ROPE_DIM)
+    try:
+        loaded = torch.load(path, weights_only=True) if path.is_file() else None
+    except Exception:  # noqa: BLE001 - an unreadable table is rebuilt
+        loaded = None
+    if (
+        isinstance(loaded, tuple)
+        and len(loaded) == 2
+        and all(
+            isinstance(t, torch.Tensor) and t.dtype == torch.bfloat16 and tuple(t.shape) == expected for t in loaded
+        )
+    ):
+        positions = sorted({0, 1, allocated_context // 2, allocated_context - 1})[:_ROPE_SPOT_CHECK_ROWS]
+        if all(
+            torch.equal(table[:, :, position : position + 1, :], row)
+            for position in positions
+            for table, row in zip(loaded, _host_rope(position, inverse_frequency))
+        ):
+            return loaded[0].contiguous(), loaded[1].contiguous()
+    hosts = _rope_rows_by_position(inverse_frequency, allocated_context)
+    staged = None
+    try:  # best effort: a table that cannot be stored is built again by the next start
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.NamedTemporaryFile(dir=path.parent, prefix=".rope-", suffix=".tmp", delete=False) as stream:
+            staged = stream.name
+            torch.save(hosts, stream)
+        os.replace(staged, path)
+        staged = None
+    except Exception:  # noqa: BLE001
+        pass
+    finally:
+        if staged is not None:
+            try:
+                os.unlink(staged)
+            except OSError:
+                pass
+    return hosts
+
+
 @dataclass
 class Qwen38TTNNRoPEInputs:
     """Task-owned replicated device RoPE tensors for one absolute position.
@@ -471,7 +548,13 @@ class Qwen38TTNNRoPETable:
 
     @classmethod
     def build(
-        cls, mesh_device, mesh_contract: Qwen38MeshContract, config: Qwen38Config, allocated_context: int
+        cls,
+        mesh_device,
+        mesh_contract: Qwen38MeshContract,
+        config: Qwen38Config,
+        allocated_context: int,
+        *,
+        cache_dir: Path | None = None,
     ) -> Qwen38TTNNRoPETable:
         mesh_contract.validate_mesh(mesh_device)
         _validate_exact_config(config)
@@ -482,10 +565,10 @@ class Qwen38TTNNRoPETable:
                 f"RoPE table context must be a tile multiple in (0,{MAX_CONTEXT}], got {allocated_context}"
             )
         inverse_frequency = _inverse_frequency(config)
-        # One _host_rope call per row: the batched torch.outer(arange, ...) path
-        # may differ from the per-position scalar path in the last bit.
-        rows = [_host_rope(position, inverse_frequency) for position in range(allocated_context)]
-        hosts = (torch.cat([cos for cos, _ in rows], dim=2), torch.cat([sin for _, sin in rows], dim=2))
+        # One _host_rope call per row (the batched torch.outer(arange, ...) path
+        # may differ from the per-position scalar path in the last bit), or the
+        # rows a previous start built that way (``_rope_host_tables``).
+        hosts = _rope_host_tables(inverse_frequency, allocated_context, cache_dir)
         tables: list[Any] = []
         try:
             for host in hosts:
@@ -1092,11 +1175,14 @@ class Qwen38TTNNTextModel:
         model_io: Qwen38TTNNModelIO,
         layers: Sequence[Qwen38TTNNDecoderLayer],
         final_mixer: Qwen38TTNNFinalMixer,
+        rope_cache_dir: str | os.PathLike[str] | None = None,
     ) -> None:
         _validate_exact_config(config)
         mesh_contract.validate_mesh(mesh_device)
         if mesh_device.arch() != ttnn.Arch.BLACKHOLE:
             raise ValueError("Qwen3.8 ordinary decode requires a Blackhole mesh")
+        # Where the RoPE host tables are kept between starts (``_rope_host_tables``); None builds them every time.
+        self.rope_cache_dir = None if rope_cache_dir is None else Path(rope_cache_dir)
         if not isinstance(model_io, Qwen38TTNNModelIO):
             raise TypeError("model_io must be the exact vocab-sharded Qwen38TTNNModelIO")
         if not isinstance(final_mixer, Qwen38TTNNFinalMixer):
@@ -2116,7 +2202,11 @@ class Qwen38TTNNTextModel:
         self._require_healthy()
         if self.rope_table is None:
             self.rope_table = Qwen38TTNNRoPETable.build(
-                self.mesh_device, self.mesh_contract, self.config, self.allocated_context
+                self.mesh_device,
+                self.mesh_contract,
+                self.config,
+                self.allocated_context,
+                cache_dir=getattr(self, "rope_cache_dir", None),
             )
         if self.qsa_position_constants is None:
             qsa = next(layer.attention for layer in self.layers if layer.layer_type is Qwen38TTNNLayerType.QSA)
@@ -3284,7 +3374,11 @@ class Qwen38TTNNTextModel:
         lanes = require_lane_count(lanes, label="text-model lanes")
         if self.rope_table is None:
             self.rope_table = Qwen38TTNNRoPETable.build(
-                self.mesh_device, self.mesh_contract, self.config, self.allocated_context
+                self.mesh_device,
+                self.mesh_contract,
+                self.config,
+                self.allocated_context,
+                cache_dir=getattr(self, "rope_cache_dir", None),
             )
         qsa = next(layer.attention for layer in self.layers if layer.layer_type is Qwen38TTNNLayerType.QSA)
         if self.qsa_position_constants is None:

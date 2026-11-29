@@ -1461,6 +1461,7 @@ class Qwen38TTNNBuilder:
                 model_io=components.model_io,
                 layers=components.layers,
                 final_mixer=components.final_mixer,
+                rope_cache_dir=Path(self.component_cache_root) / "rope",
             )
             result = Qwen38TTNNBuiltTarget(model=model, components=components)
             self._built_target = True
