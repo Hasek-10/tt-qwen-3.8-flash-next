@@ -49,11 +49,13 @@ class _Device(FakeLanesDevice):
     def __init__(self, lanes: int, *, gate: bool = False, step_seconds: float = 0.0, **kwargs) -> None:
         super().__init__(lanes, **kwargs)
         self.gate = threading.Event()
+        self.admitting = threading.Event()  # set once an admission reaches the gate
         if not gate:
             self.gate.set()
         self.step_seconds = step_seconds
 
     def admit(self, lane, ticket, between=None):
+        self.admitting.set()
         assert self.gate.wait(WAIT), "the admission gate never opened"
         return super().admit(lane, ticket, between)
 
@@ -241,12 +243,15 @@ def test_streams_and_records_across_the_link_equal_the_reference(daemon) -> None
 def test_the_queue_limit_is_the_daemons_and_a_queued_request_withdraws(daemon) -> None:
     running = daemon(lanes=2, queue_limit=1, device=_Device(2, gate=True))
     remote = running.remote()
-    held: list[Qwen38LaneTicket] = []
-    # the first admission holds at the gate; B free lanes + the limit wait behind it, the next is busy
+    # The first admission holds at the gate before the others arrive (an idle scheduler takes every waiting request
+    # at its boundary, so requests arriving with the first would leave the queue with it); then the limit and the
+    # B lanes, free until an admission ends, wait behind it, and the next is busy.
+    held: list[Qwen38LaneTicket] = [remote.submit(_ticket("r0", [1, 2, 3], max_tokens=8))]
+    assert running.device.admitting.wait(WAIT), "the first admission never reached the gate"
     with pytest.raises(Qwen38LaneSchedulerBusy, match="the limit is 1"):  # allow-pytest.raises
-        for index in range(8):
+        for index in range(1, 8):
             held.append(remote.submit(_ticket(f"r{index}", [index + 1, 2, 3], max_tokens=8)))
-    assert 3 <= len(held) <= 4 and f"r{len(held)}" not in remote.tickets
+    assert len(held) == 4 and "r4" not in remote.tickets
     queued = held[-1]
     assert remote.withdraw(queued) is True and queued.request_id not in remote.tickets
     running.device.gate.set()
