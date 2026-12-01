@@ -315,6 +315,16 @@ def test_hoist_admission_takes_the_cap_and_the_free_dram_and_names_the_fallback(
     # The free DRAM after the build must hold the masks plus the slab's working set, byte for byte.
     blocks_32k = 32_768 // qsa_module.COMPRESS_RATIO
     needed = (32 << 20) + working_set
+    # The cap's override: unset is the default; a suffixed size raises it (256 MiB hoists a 256k context's masks).
+    assert qsa_module.hoisted_mask_bytes_max({}) == qsa_module.HOISTED_MASK_BYTES_MAX
+    assert qsa_module.hoisted_mask_bytes_max({"QWEN38_HOISTED_MASK_BYTES_MAX": "256M"}) == 256 << 20
+    assert qsa_module.hoisted_mask_bytes_max({"QWEN38_HOISTED_MASK_BYTES_MAX": "1048576"}) == 1 << 20
+    for bad in ("0", "-1", "x", "2.5G"):
+        with pytest.raises(ValueError, match="QWEN38_HOISTED_MASK_BYTES_MAX"):  # allow-pytest.raises
+            qsa_module.hoisted_mask_bytes_max({"QWEN38_HOISTED_MASK_BYTES_MAX": bad})
+    blocks_256k = 262_144 // qsa_module.COMPRESS_RATIO
+    assert qsa_module.admit_hoisted_masks(SLAB, blocks_256k, limit=256 << 20).hoist
+    assert not qsa_module.admit_hoisted_masks(SLAB, blocks_256k).hoist
     admitted = qsa_module.admit_hoisted_masks(
         SLAB, blocks_32k, free_bytes_per_device=needed, slab_working_set=working_set
     )

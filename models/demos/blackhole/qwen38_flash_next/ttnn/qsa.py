@@ -1212,6 +1212,26 @@ def qsa_chunk_constant_rows(allocated_compressed_blocks: int, rows: int = CHUNK_
 # not hold the masks plus the slab's working set, the slab derives the masks per layer (the previous form) instead of
 # taking the slab body's transient headroom.
 HOISTED_MASK_BYTES_MAX = 64 << 20
+# QWEN38_HOISTED_MASK_BYTES_MAX raises (or lowers) the cap for one process: a byte count, or one with a K, M or G
+# suffix (binary).  A process with DRAM to spare, such as the single-request 256k server (about 10 GB per device free
+# after its captures), hoists its 256 MiB of masks per slab instead of deriving them in each of the twelve QSA layers;
+# the free-DRAM rule of admit_hoisted_masks still applies.
+HOISTED_MASK_BYTES_MAX_ENV = "QWEN38_HOISTED_MASK_BYTES_MAX"
+
+
+def hoisted_mask_bytes_max(environ=None) -> int:
+    """The hoist cap: ``QWEN38_HOISTED_MASK_BYTES_MAX`` when set, else ``HOISTED_MASK_BYTES_MAX``."""
+
+    value = (os.environ if environ is None else environ).get(HOISTED_MASK_BYTES_MAX_ENV, "").strip()
+    if not value:
+        return HOISTED_MASK_BYTES_MAX
+    scale = {"K": 1 << 10, "M": 1 << 20, "G": 1 << 30}.get(value[-1].upper(), 1)
+    digits = value[:-1] if scale != 1 else value
+    if not digits.isdigit() or int(digits) <= 0:
+        raise ValueError(
+            f"{HOISTED_MASK_BYTES_MAX_ENV} must be a positive byte count (a K, M or G suffix allowed), got {value!r}"
+        )
+    return int(digits) * scale
 
 
 def _mib(value: int) -> str:
@@ -1327,7 +1347,11 @@ def slab_hoisted_mask_admission(
     view = ttnn.get_memory_view(mesh_device, ttnn.BufferType.DRAM)
     free = int(view.total_bytes_free_per_bank) * int(view.num_banks)
     admission = admit_hoisted_masks(
-        rows, blocks, free_bytes_per_device=free, slab_working_set=slab_working_set_bytes(rows)
+        rows,
+        blocks,
+        free_bytes_per_device=free,
+        slab_working_set=slab_working_set_bytes(rows),
+        limit=hoisted_mask_bytes_max(),
     )
     logger.info(
         "prefill slab QSA block masks {}: {}", "hoisted" if admission.hoist else "derived per layer", admission.reason
