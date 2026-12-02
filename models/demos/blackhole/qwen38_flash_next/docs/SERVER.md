@@ -413,6 +413,66 @@ section).  A restore whose tail is the last prompt token alone recaptures the re
 schedule; `qwen38.snapshot_captured` is the schedule of the snapshot the request left for the next one.  The rows of
 record and the acceptance replays are fresh prefills and never restore.
 
+## The snapshot cache (`--snapshot-cache-gb`, opt-in, the single stream)
+
+The prompt-end snapshot above holds one conversation: a request from another conversation resets the device, and
+the next turn of the first prefills its whole prompt again (about 116 s at 200k tokens on the 256k QuietBox 2
+server).  `--snapshot-cache-gb GB` (with `--prefill-slab`, not `--lanes`) keeps many conversations' states in host
+memory instead, every resumed reply bitwise the reply a fresh prefill of the same prompt gives
+(`tools/qwen38_snapshot_cache.py`, `ttnn/snapshot_store.py`):
+
+- **Where a state is kept.**  A fresh prefill of `N` prompt ids runs `(N - 1) // S` slabs of `S` rows from position
+  0, then the 128- and 32-row chunks, then the last id through the decode step; the slab and chunk bodies are
+  tolerance-class against each other (`docs/PREFILL.md`).  A prompt that crosses a new slab boundary `P` (the last
+  one, `(N - 1) // S * S`) prefills its slabs to `P`, hands off, keeps the state there and prefills the rest; the
+  hand-off and the next stretch's seed are copies, so the split prefill is the unsplit one bitwise.  The state goes
+  into the chain's snapshot buffers (the *device record*, a device copy) and into host memory.
+- **The key** is the ids below `P` and the id at it (the MTP layer's row at `P - 1` reads it).  A request restores
+  the longest key its prompt starts with: the device record while the caches below its position still hold its rows
+  (no other prompt prefilled since), else the host copy (`qwen38.snapshot_cache.plan` `device` / `host`), and
+  prefills from `P` with the schedule a fresh prefill runs there.  A miss is a fresh prefill (`reset`).
+- **What a state costs.**  The pack families whole (the compressed index caches, the GDN recurrent states and ring
+  slots, the QSA staging tiles and raw-key rings, the PLE slots, the MTP alignment layer's; 0.99 GB at a 256k context)
+  and the KV rows below `P` in 4,096-row chunks (16 MiB per chunk and layer, 13 layers: 52 KB per prompt token).  A
+  chunk wholly below an earlier state's position whose ids agree past its last row is that state's buffer, held by
+  reference: a conversation's next state moves its packs and its new chunks only, and conversations that share a
+  system prompt share its chunks.  The newer state of a conversation drops its older one.
+- **The budget** bounds the live bytes; a save that does not fit evicts the least recently used states first, and a
+  state that alone exceeds the budget is not kept (the device record still serves the conversation's next turn).
+  Freed chunk buffers are pooled for the next save (at most two idle pack sets are kept).  The 256k unit runs with
+  64 GiB, which leaves the n-gram table (104 GB) in the page cache on the 249 GB host.
+- **Not cached.**  Image prompts (they prefill from position 0), teacher-forced requests and prompts shorter than one
+  slab.  The cache replaces the two device shortcuts above (the committed-prefix extension and the prompt-end
+  snapshot), whose rows come from decode steps or a tail's own chunk boundaries and agree with a fresh prefill to
+  rounding only: with the cache every reply is the fresh one.  A request's `snapshot_cache: false` is a fresh,
+  unsplit prefill that keeps nothing (the reference a resumed reply is compared against).
+
+Measured on the QuietBox 2 (256k, `--mtp 4 --prefill-slab 2048`, 2026-12-01).  Moving one state, the synthetic
+layout in the served shapes: 32k / 128k / 250k rows = 2.7 / 8.0 / 14.7 GB, saved in 0.24 / 0.73 / 1.44 s, restored
+in 0.19 / 0.55 / 1.03 s, bitwise (re-prefill: 18.8 / 75 / 143 s).  Three
+Hermes-style conversations (a shared 6k-token system prompt with two tools; A 56k-66k, B 26k-31k, C 186k-199k
+tokens; four turns each, scripted histories, sampled with a seed and logprobs, 48 tokens), interleaved A1 B1 C1 A2
+... C4: the nine resumed turns reached their first token in 2.1-6.4 s against 17-115 s on the server without the
+cache (37.5 s against 483.5 s in all; C's 190k-199k turns 5.2-6.4 s against 111-115 s), each restoring its host copy
+in 0.18-0.79 s and saving its next state in 0.10-0.13 s (the chunks below its previous state are shared; a
+conversation's first save takes 0.30 / 0.41 / 1.43 s at 25k / 55k / 186k).  Two other conversations, each turn after
+its own: 2.1-3.6 s from the device record (restored in 5 ms) against 2.5-3.3 s through the prompt-end snapshot.  Every
+reply of the cache server (fresh, split, restored from the device or from the host) matched the fresh prefill of the
+same prompt in its tokens and its top-5 logprobs at all 48 positions (20 of 20; the fresh prefills of the two server
+starts matched each other, 12 of 12); the
+server without the cache resuming through the prompt-end snapshot matched on 2 of 8 (its six resumed turns differed in
+the first position's logprobs).  The pack-only pagers take 31.6 MB per DRAM bank, the start-up round trip 3.3 s.
+The same interleaved run with a 16 GiB budget (the three conversations' states need about 17.5 GB) kept its replies
+identical (12 of 12) and its host buffers within the budget, but least-recently-used eviction of a cycle one state
+larger than the budget evicts the state needed next: 8 evictions, 9 of 12 turns fresh, 620 s against 658 s.  Size
+the budget for the conversations that interleave (64 GiB holds about four at 200k).
+
+`/health.snapshot_cache` carries the budget, the live, pooled and allocated bytes, the kept positions, the device
+record's and the counts (plans by kind, restored tokens, saves, skips, evictions); every response's
+`qwen38.snapshot_cache` the request's plan, the restored position and seconds, and the save on the way (position,
+seconds, bytes, chunks shared, states evicted or superseded).  `READY.snapshot_cache` holds the start-up round trip
+(the store's save and restore over the whole context through the first KV layer, checked bitwise).
+
 ## Hang-ups, stalled readers, deadlines
 
 A client that hangs up is noticed at the next device step (or prefill event) whether or not anything was being
@@ -456,6 +516,7 @@ served (no CORS headers); a body needs `Content-Length`.
 | device DRAM free per bank, 64k | 419,440,704 bytes | QuietBox 2026-09-06, before the compact expert layout (which frees a further 1,146,621,952 bytes per bank at 32k) |
 | device DRAM free, 256k | 1,299,216,512 bytes per bank after the captures (a 1x4 p150 line, 2026-09-29, the compact expert layout, the 128-row chunk default, no MTP) | about 750 MB per device on the QuietBox 2026-09-06, before the compact expert layout (94 MB free per bank then, so MTP did not fit; not re-tried at 256k since); single-user |
 | the prompt-end snapshot | ~53 MB per device | resident; the recurrent part of the device state (above) |
+| the snapshot cache (`--snapshot-cache-gb`) | the budget, host memory | 0.99 GB per kept state plus 52 KB per prompt token below it at 256k; chunks shared between a conversation's states and across a shared system prompt (above); pack-only pagers on the device, 31.6 MB per DRAM bank |
 
 ## The server behind uvicorn (the container form)
 

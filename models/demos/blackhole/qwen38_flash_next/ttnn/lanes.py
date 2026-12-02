@@ -362,6 +362,8 @@ class Qwen38TTNNLanePager:
     others take the selection write (``target * keep + repeat(part) * hit``, exact for finite values).  ``buffers``
     lends another pager's pack buffers and KV staging pair (the per-lane family shapes are the same at any lane count
     and context, so one set serves a lane state and the generic state beside it); the borrower never releases them.
+    ``kv_staging=False`` allocates no KV staging pair: a pager that only packs (the snapshot store moves the KV in
+    chunks of its own, so :meth:`evict` and :meth:`readmit` are unavailable; 512 MiB per device saved at 256k).
     """
 
     def __init__(
@@ -374,6 +376,7 @@ class Qwen38TTNNLanePager:
         cq_id: int = 0,
         traced: bool = False,
         buffers: "Qwen38TTNNLanePager | None" = None,
+        kv_staging: bool = True,
     ) -> None:
         mesh_contract.validate_mesh(mesh_device)
         layout.validate(mesh_contract)
@@ -394,6 +397,7 @@ class Qwen38TTNNLanePager:
         self.cq_id = cq_id
         self.traced = bool(traced)
         self.buffers = buffers
+        self.kv_staging = bool(kv_staging)
         self.compute_config = ttnn.init_device_compute_kernel_config(
             mesh_device.arch(),
             math_fidelity=ttnn.MathFidelity.HiFi4,
@@ -444,6 +448,8 @@ class Qwen38TTNNLanePager:
             if self.buffers is not None:
                 continue
             if family.name == "kv":
+                if not self.kv_staging:
+                    continue
                 self.kv_stagings = tuple(family.allocate(mesh, device=True) for _ in range(KV_STAGINGS))
                 for staging in self.kv_stagings:
                     self.mesh_contract.validate_tensor(staging, placement=family.placement, shard_dim=family.shard_dim)

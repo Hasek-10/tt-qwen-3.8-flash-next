@@ -64,6 +64,7 @@ from models.demos.blackhole.qwen38_flash_next.tools import hardware_profiles
 from models.demos.blackhole.qwen38_flash_next.tools import qwen38_chat_protocol as protocol
 from models.demos.blackhole.qwen38_flash_next.tools import qwen38_reference_corpus as reference_corpus
 from models.demos.blackhole.qwen38_flash_next.tools import qwen38_sampling_step as sampling_step
+from models.demos.blackhole.qwen38_flash_next.tools import qwen38_snapshot_cache as snapshot_cache_module
 from models.demos.blackhole.qwen38_flash_next.tools import qwen38_vision_inputs as vision_inputs
 from models.demos.blackhole.qwen38_flash_next.tools import resident_decode, runtime_admission
 from models.demos.blackhole.qwen38_flash_next.tools import warmup_profile as warmup_profile_module
@@ -154,6 +155,8 @@ SOCKET_TIMEOUT_SECONDS = 60.0
 # --lanes-conversations: the most conversation checkpoints the host keeps (each about 0.2 GB plus 0.2 GB per 4,096
 # prompt tokens on the 4-device mesh).
 LANES_CONVERSATIONS_MAX = 64
+# --snapshot-cache-gb: the multi-snapshot cache's host budget (tools/qwen38_snapshot_cache.py), at most this many GiB.
+SNAPSHOT_CACHE_GB_MAX = 192.0
 # The stop signal waits this long for the request in flight to end at its next poll and release the device before
 # the chain is released; the launchers' timeout --kill-after is 60 s.
 DRAIN_SECONDS = 30.0
@@ -183,6 +186,7 @@ KNOWN_REQUEST_FIELDS = frozenset(
         "ignore_eos",
         "prefill_mode",
         "mtp_drafts",
+        "snapshot_cache",
     )
     + sampling_step.SAMPLING_REQUEST_FIELDS
 )
@@ -479,6 +483,11 @@ def parse_chat_request(
     ignore_eos = document.get("ignore_eos", False)
     if type(ignore_eos) is not bool:
         raise Qwen38ChatRequestRejected(f"ignore_eos must be a boolean, got {ignore_eos!r}", param="ignore_eos")
+    use_snapshot_cache = document.get("snapshot_cache", True)
+    if type(use_snapshot_cache) is not bool:
+        raise Qwen38ChatRequestRejected(
+            f"snapshot_cache must be a boolean, got {use_snapshot_cache!r}", param="snapshot_cache"
+        )
     prefill_mode = document.get("prefill_mode")
     if prefill_mode is not None and prefill_mode not in PREFILL_MODES:
         raise Qwen38ChatRequestRejected(
@@ -521,6 +530,7 @@ def parse_chat_request(
         "stop": protocol.validate_stop(document.get("stop")),
         "ignore_eos": ignore_eos,
         "prefill_mode": prefill_mode,
+        "snapshot_cache": use_snapshot_cache,
         "mtp_drafts": mtp_drafts,
         "sampling": sampling,
         "logprobs": logprobs,
@@ -1025,6 +1035,7 @@ class Qwen38ChatHandler(http.server.BaseHTTPRequestHandler):
                     "queue_depth": self.server.queue_depth,
                     "lanes": None if self.server.lanes is None else self.server.lanes.status(),
                     "vision": None if self.server.vision is None else _vision_health(self.server.vision),
+                    "snapshot_cache": None if session.snapshot_cache is None else session.snapshot_cache.status(),
                     "current_request": self.server.current_request(),
                     "committed_tokens": len(session.committed),
                     "requests_served": session.requests_served,
@@ -1387,6 +1398,7 @@ class Qwen38ChatHandler(http.server.BaseHTTPRequestHandler):
                 prefill_mode=request["prefill_mode"],
                 sampling=sampling,
                 mtp_drafts=request["mtp_drafts"],
+                use_snapshot_cache=request.get("snapshot_cache", True),
                 **vision_inputs_kw,
             )
             final_deltas = assembler.finish()
@@ -2444,6 +2456,60 @@ PATH_ARGUMENTS = (
 )
 
 
+def prepare_snapshot_store(chain, state: dict[str, Any]) -> dict[str, Any]:
+    """The multi-snapshot cache's device half in the chain's warm hook (``--snapshot-cache-gb``): pack-only pagers over
+    the generic state and the MTP alignment layer's (``ttnn/snapshot_store``), their pack buffers acknowledged to the
+    allocation tracker, and the store's round trip over the whole context, bitwise; ``state["store"]`` takes the
+    store.  Returns the start-up record."""
+
+    from models.demos.blackhole.qwen38_flash_next.ttnn import mtp_lanes
+    from models.demos.blackhole.qwen38_flash_next.ttnn.lanes import Qwen38LaneLayout, Qwen38TTNNLanePager
+    from models.demos.blackhole.qwen38_flash_next.ttnn.snapshot_store import Qwen38TTNNSnapshotStore
+
+    started = time.perf_counter()
+    mesh = chain.mesh
+    model = chain.built_target.model
+    contract = model.mesh_contract
+    layouts = {"backbone": model.generic_lane_layout(chain.state)}
+    if chain.mtp is not None:
+        alignment = chain.mtp.alignment.generic_state.attention
+        layouts["alignment"] = Qwen38LaneLayout(
+            lanes=1,
+            allocated_context=model.allocated_context,
+            kv=(alignment.packed_kv_cache,),
+            compressed=(alignment.compressed_index_cache,),
+            staging=(alignment.kv_staging,),
+            ring=(alignment.raw_key_ring,),
+            recurrent=(),
+            conv=(),
+            ple=(),
+        )
+    for name, layout in layouts.items():
+        unallocated = [index for index, tensor in enumerate(layout.tensors()) if not tensor.is_allocated()]
+        if unallocated:
+            raise Qwen38ChatChainError(f"snapshot store: {name} layout tensors {unallocated} are not allocated")
+    ttnn.synchronize_device(mesh)
+    before = hardware_profiles.symmetric_mesh_dram_memory(mesh, tuple(contract.physical_ids))
+    pagers = {name: Qwen38TTNNLanePager(mesh, contract, layout, kv_staging=False) for name, layout in layouts.items()}
+    ttnn.synchronize_device(mesh)
+    after = hardware_profiles.symmetric_mesh_dram_memory(mesh, tuple(contract.physical_ids))
+    store = Qwen38TTNNSnapshotStore(pagers, chunk_rows=mtp_lanes.kv_scratch_rows(model.allocated_context))
+    warm = store.warm(lambda tensor: [ttnn.to_torch(local) for local in ttnn.get_device_tensors(tensor)])
+    for pager in pagers.values():
+        for tensor in pager.packs.values():
+            ttnn.mark_corruptible(tensor)
+    state["store"] = store
+    return {
+        "pagers": sorted(pagers),
+        "kv_layers": dict(store.kv_layers),
+        "chunk_rows": store.chunk_rows,
+        "dram_before": before,
+        "dram_after_pagers": after,
+        "warm": warm,
+        "seconds": round(time.perf_counter() - started, 2),
+    }
+
+
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__)
     for name in PATH_ARGUMENTS:
@@ -2669,6 +2735,17 @@ def _parser() -> argparse.ArgumentParser:
         "turn resumes it and prefills only its new tokens (about 0.2 GB of host memory per conversation plus 0.2 GB "
         "per 4,096 tokens; pinned at start on the json record; docs/SERVER.md)",
     )
+    parser.add_argument(
+        "--snapshot-cache-gb",
+        type=float,
+        default=0.0,
+        metavar="GB",
+        help="the single stream's multi-snapshot cache with this host-memory budget in GiB (0, the default: off; needs "
+        "--prefill-slab, not --lanes): every prompt that crosses a new slab boundary keeps its state there in host "
+        "memory, and a later prompt that starts with a kept state's ids restores the longest and prefills only the "
+        "rest, bitwise a fresh prefill's output, so interleaved conversations resume (about 0.92 GB per state plus "
+        "52 KB per prompt token at a 256k context; the least recently used states go first; docs/SERVER.md)",
+    )
     return parser
 
 
@@ -2753,6 +2830,15 @@ def main() -> int:
         raise SystemExit("--lanes-conversations needs --lanes (the checkpoints are the lanes admission's)")
     if args.lanes_conversations and args.prefill_mode != "chunked":
         raise SystemExit("--lanes-conversations needs --prefill-mode chunked (a checkpoint splits the chunked prefill)")
+    if not 0.0 <= args.snapshot_cache_gb <= SNAPSHOT_CACHE_GB_MAX:
+        raise SystemExit(f"--snapshot-cache-gb takes 0..{SNAPSHOT_CACHE_GB_MAX:g}, got {args.snapshot_cache_gb:g}")
+    if args.snapshot_cache_gb and (
+        lanes_switch is not None or args.prefill_slab is None or args.prefill_mode != "chunked"
+    ):
+        raise SystemExit(
+            "--snapshot-cache-gb needs --prefill-slab and --prefill-mode chunked, without --lanes (its snapshots sit on "
+            "the single stream's slab boundaries)"
+        )
     # The 128-row chunks are the served default of the chunked prefill (bitwise the 32-row chunks; the 560-token chat
     # prompt prefills in 0.81 s against 1.19 s in 32-row chunks alone, docs/PREFILL.md): the flag is accepted, the
     # teacher-forced mode has no chunk trace to extend.
@@ -2939,6 +3025,13 @@ def main() -> int:
         ),
         # the vision tower's residency: decided and made in the chain's warm hook (ttnn/vision_residency), None until then
         "vision": None,
+        # --snapshot-cache-gb: the multi-snapshot cache's budget, its device pagers and the start-up round trip (filled
+        # at the chain's warm hook)
+        "snapshot_cache": (
+            None
+            if not args.snapshot_cache_gb
+            else {"capacity_bytes": int(args.snapshot_cache_gb * snapshot_cache_module.GIB), "prepare": None}
+        ),
         "fused_kernels": sorted(fused.enabled_names()),
         # What a seed reproduces against: the source head and the runtime; with the pass loop drafting for sampled
         # requests the draw order is the pass's, so the switch and k are part of the identity.
@@ -3079,6 +3172,16 @@ def main() -> int:
                     )
                 lanes_session.prepare(opened_chain)
 
+        snapshot_state: dict[str, Any] = {"store": None}
+        if args.snapshot_cache_gb:
+
+            def snapshot_warm_hook(opened_chain) -> None:
+                # The multi-snapshot cache's device half before any capture (its pack buffers are allocated here and
+                # its slice / write programs compile here, under the open miss guard), ahead of the tower's residency.
+                summary["snapshot_cache"]["prepare"] = prepare_snapshot_store(opened_chain, snapshot_state)
+
+            warm_hook = compose_warm_hooks(warm_hook, snapshot_warm_hook)
+
         vision_state: dict[str, Any] = {"residency": None}
 
         def vision_warm_hook(opened_chain) -> None:
@@ -3138,6 +3241,12 @@ def main() -> int:
             )
         session = Qwen38ChatSession(chain, template, prefill_mode=args.prefill_mode)
         marker("chat-session-made")
+        if snapshot_state["store"] is not None:
+            session.snapshot_cache = snapshot_cache_module.Qwen38SnapshotCache(
+                snapshot_state["store"],
+                capacity_bytes=summary["snapshot_cache"]["capacity_bytes"],
+                slab_rows=args.prefill_slab,
+            )
         if server is not None:
             server.vision = vision_state["residency"]
             if lanes_session is not None:
@@ -3394,6 +3503,7 @@ def main() -> int:
                 "route_derivation": route_derivation["route_derivation"],
                 "mode": summary["mode"],
                 "vision": summary["vision"],
+                "snapshot_cache": summary["snapshot_cache"],
                 "lanes": (
                     None
                     if lanes_session is None

@@ -27,6 +27,12 @@ far.  A later request whose render extends those ids but not the committed ones 
 template renders the past turn's think block as ``<think>\n\n</think>``, one token off the device's ``<think>\n``)
 restores the snapshot and prefills only the rendered tail instead of resetting.
 
+The multi-snapshot cache (``--snapshot-cache-gb``, ``tools/qwen38_snapshot_cache.py``) replaces both reuse paths
+above when it is on: every prompt that crosses a new prefill-slab boundary leaves its state there in host memory (and
+in the device snapshot buffers), and a later prompt that starts with one of those states' keys restores the longest
+and prefills from there with the schedule a fresh prefill runs, so every output is bitwise the fresh prefill's while
+several conversations interleave.
+
 Sampling is an optional tail of the same chain (``tools/qwen38_sampling_step.py``):
 TAIL's epilogue also writes a candidate row, and a request with ``temperature > 0``
 runs the sampled loop (read the row after TAIL, sample on the host, write the token
@@ -90,6 +96,7 @@ from models.demos.blackhole.qwen38_flash_next.config import LAYER_PATTERN
 from models.demos.blackhole.qwen38_flash_next.tools import hardware_profiles, physical_route
 from models.demos.blackhole.qwen38_flash_next.tools import qwen38_chat_protocol as protocol
 from models.demos.blackhole.qwen38_flash_next.tools import qwen38_sampling_step as sampling_step
+from models.demos.blackhole.qwen38_flash_next.tools import qwen38_snapshot_cache as snapshot_cache_module
 from models.demos.blackhole.qwen38_flash_next.tools import resident_decode
 from models.demos.blackhole.qwen38_flash_next.tools.evidence_records import Marker, utc_now
 from models.demos.blackhole.qwen38_flash_next.tools.hardware_profiles import ResidentHardwareProfile
@@ -861,10 +868,15 @@ class Qwen38ChatCompletion:
     # snapshot this request left for the next one (None when its prefill did not reach the last prompt token).
     snapshot_schedule: str | None = None
     snapshot_captured: str | None = None
+    # The multi-snapshot cache's account of this request (None without the cache): the plan ("reset", "device",
+    # "host"), the restored position and seconds, the snapshot saved on the way (position, seconds, bytes, chunks
+    # shared, records evicted) or why none was.
+    snapshot_cache: dict[str, Any] | None = None
 
     def as_dict(self) -> dict[str, Any]:
         return {
             "prefix_reused": self.prefix_reused,
+            "snapshot_cache": self.snapshot_cache,
             "reset": self.reset,
             "prefix_restored": self.restored,
             "snapshot_schedule": self.snapshot_schedule,
@@ -927,6 +939,41 @@ def vision_spans_compatible(
 
     below = lambda spans: {span for span in spans if span[0] < common}  # noqa: E731
     return below(committed) == below(wanted) and all(stop <= common for _, stop, _ in below(wanted))
+
+
+def merge_prefill_results(results: Sequence[Qwen38PrefillResult]) -> Qwen38PrefillResult | None:
+    """Consecutive chunk-driver results of one prompt as one: the last one's position, context and stop, the counts
+    and the timings summed (the snapshot cache's split prefill reports like the unsplit one)."""
+
+    if not results:
+        return None
+    last = results[-1]
+    if len(results) == 1:
+        return last
+    timings = [result.timing for result in results]
+    total = lambda name: sum(getattr(timing, name) for timing in timings)  # noqa: E731
+    joined = lambda name: tuple(value for timing in timings for value in getattr(timing, name))  # noqa: E731
+    timing = replace(
+        last.timing,
+        alignment_steps=total("alignment_steps"),
+        chunks=total("chunks"),
+        long_chunks=total("long_chunks"),
+        slabs=total("slabs"),
+        tail_slabs=total("tail_slabs"),
+        handoff_ms=total("handoff_ms"),
+        wall_ms=total("wall_ms"),
+        verify_ms=None if all(t.verify_ms is None for t in timings) else sum(t.verify_ms or 0.0 for t in timings),
+        chunk_replay_ms=joined("chunk_replay_ms"),
+        chunk_host_ms=joined("chunk_host_ms"),
+        long_chunk_replay_ms=joined("long_chunk_replay_ms"),
+        long_chunk_host_ms=joined("long_chunk_host_ms"),
+        slab_replay_ms=joined("slab_replay_ms"),
+        slab_host_ms=joined("slab_host_ms"),
+        slab_prepare_ms=joined("slab_prepare_ms"),
+        slab_upload_ms=joined("slab_upload_ms"),
+        slab_wait_ms=joined("slab_wait_ms"),
+    )
+    return replace(last, timing=timing)
 
 
 @dataclass(frozen=True)
@@ -1006,6 +1053,10 @@ class Qwen38ChatSession:
         # A chain without the snapshot primitives (an older scripted chain) resets where a restore would apply.
         self.snapshot_available = callable(getattr(chain, "capture_prompt_snapshot", None))
         self.snapshot: Qwen38PromptSnapshot | None = None
+        # The multi-snapshot cache (the server sets it after the open; None: the reuse paths above).  Its snapshots sit
+        # on the slab boundaries of the chain's prefill slab.
+        self.snapshot_cache: snapshot_cache_module.Qwen38SnapshotCache | None = None
+        self.slab_rows: int | None = getattr(getattr(chain, "slab_state", None), "rows", None)
         self.committed: list[int] = []
         self.ple_context: tuple[int, int] | None = None
         self.last_finish: str | None = None
@@ -1567,6 +1618,8 @@ class Qwen38ChatSession:
         the moment that prefill starts, whether or not it reaches its last token."""
 
         self.chain.reset_and_seed(SEED_TOKEN_ID)
+        if self.snapshot_cache is not None:
+            self.snapshot_cache.device = None  # the prefill that follows rewrites the caches from row 0
         self.committed = []
         self.snapshot = None
         self.ple_context = None
@@ -1636,6 +1689,90 @@ class Qwen38ChatSession:
         self.chain.capture_prompt_snapshot(len(self.committed))
         self.snapshot = Qwen38PromptSnapshot(tuple(self.committed), self.ple_context, schedule, self.committed_vision)
 
+    # -- the multi-snapshot cache (exact resumes; tools/qwen38_snapshot_cache.py) -----------------------------
+
+    def _exact_plan(
+        self, token_ids: Sequence[int], vision: Any, mode: str
+    ) -> tuple[str, snapshot_cache_module.Qwen38SnapshotRecord | None]:
+        """How a request meets the cache: ``("device" | "host", record)`` for the longest key its ids start with, or
+        ``("reset", None)``; an image prompt, a teacher-forced request or a chain without the slab always resets."""
+
+        if vision is not None or mode != "chunked" or not self.chunk_trace_available or not self.slab_rows:
+            return "reset", None
+        return self.snapshot_cache.plan(token_ids)
+
+    def _exact_restore(self, kind: str, record: snapshot_cache_module.Qwen38SnapshotRecord) -> float:
+        """``record``'s state on the device: the chain's snapshot buffers (``device``; the caches below the position
+        still hold its rows) or the host snapshot written back, the position and phases set and the device snapshot
+        retaken there (``host``: the record becomes the device record); the host follows the record.  Seconds."""
+
+        cache = self.snapshot_cache
+        started = self.clock_ns()
+        if kind == "device":
+            self.chain.restore_prompt_snapshot()
+        else:
+            cache.restore(record)
+            self.chain.set_restored_position(record.position)
+            self.chain.capture_prompt_snapshot(record.position)
+            cache.device = snapshot_cache_module.Qwen38SnapshotRecord(record.key, record.ple_context)
+        cache.note(kind, record)
+        self.committed = list(record.key[:-1])
+        self.ple_context = record.ple_context
+        self.committed_vision = ()
+        self.snapshot = None
+        self.last_finish = None
+        self.row_unconsumed = False
+        self.row_token = None
+        return (self.clock_ns() - started) / 1e9
+
+    def _exact_splits(self, length: int, start: int) -> bool:
+        """Whether a prompt of ``length`` ids prefilled from ``start`` takes the cache's prefill: it crosses a new
+        slab boundary (a snapshot on the way), or it resumed (``start`` > 0) and ids remain before the last one (a
+        fresh prefill runs those through the chunk driver whatever their count)."""
+
+        return snapshot_cache_module.save_position(length, start, self.slab_rows) is not None or (
+            start > 0 and length - 1 > start
+        )
+
+    def _exact_prefill(
+        self, token_ids: Sequence[int], start: int, should_stop: Callable[[], str | None] | None
+    ) -> tuple[Qwen38PrefillResult | None, dict[str, Any]]:
+        """All but the last prompt id from ``start``: the chunk driver up to the last slab boundary past ``start``,
+        the snapshot there (``_exact_save``), the chunk driver over the rest (any count: the fresh prefill's
+        remainder after its slabs).  A stop inside the first stretch takes no snapshot.  Returns the merged result
+        and the save's account."""
+
+        length = len(token_ids)
+        save_at = snapshot_cache_module.save_position(length, start, self.slab_rows)
+        results: list[Qwen38PrefillResult] = []
+        account: dict[str, Any] = {}
+        at = start
+        if save_at is not None:
+            results.append(self._prefill_chunked(token_ids[at:save_at], token_ids[save_at], should_stop))
+            if results[-1].stopped is not None:
+                return merge_prefill_results(results), account
+            account.update(self._exact_save(token_ids, save_at))
+            at = save_at
+        if length - 1 > at:
+            results.append(self._prefill_chunked(token_ids[at : length - 1], token_ids[length - 1], should_stop))
+        return merge_prefill_results(results), account
+
+    def _exact_save(self, token_ids: Sequence[int], position: int) -> dict[str, Any]:
+        """The state at ``position`` (after the hand-off; the committed ids are ``token_ids[:position]``) into the
+        device snapshot buffers (the device record) and the host cache."""
+
+        if len(self.committed) != position:
+            raise Qwen38ChatChainError(f"a snapshot at {position} with {len(self.committed)} committed ids")
+        cache = self.snapshot_cache
+        self.chain.capture_prompt_snapshot(position)
+        key = tuple(token_ids[: position + 1])
+        cache.device = snapshot_cache_module.Qwen38SnapshotRecord(key, self.ple_context)
+        _record, account = cache.save(key, position, self.ple_context)
+        return {
+            "saved_position": position,
+            **{f"save_{name}" if name != "saved" else "saved": value for name, value in account.items()},
+        }
+
     def complete(
         self,
         token_ids: Sequence[int],
@@ -1651,6 +1788,7 @@ class Qwen38ChatSession:
         verify_each_step: bool = False,
         mtp_drafts: int | None = None,
         vision: vision_splice.Qwen38VisionPrompt | None = None,
+        use_snapshot_cache: bool = True,
     ) -> Qwen38ChatCompletion:
         """Prefill what the device does not already hold, then generate up to ``max_tokens`` tokens (the remaining
         context when ``None``; ``require_budget``).
@@ -1683,6 +1821,9 @@ class Qwen38ChatSession:
         per-step host check of the discriminator); the others keep the host loop.
         On an MTP chain a greedy chunked-mode request generates through the pass
         loop unless ``speculative`` is False (the 1-row loop, for the hand-off gate).
+        ``use_snapshot_cache`` False (the request's ``snapshot_cache: false``) makes a request on a server with the
+        multi-snapshot cache a fresh, unsplit prefill that leaves no snapshot (the reference its resumes are
+        compared against); without the cache it changes nothing.
         """
 
         token_ids = list(token_ids)
@@ -1725,7 +1866,14 @@ class Qwen38ChatSession:
         drafting = self.mtp is not None and speculative and mode == "chunked"
         started_ns = self.clock_ns()
         spans = () if vision is None else vision.spans(token_ids)
-        common, reuse = self.reusable_prefix(token_ids, spans)
+        exact = self.snapshot_cache is not None
+        cache_record = None
+        if exact:
+            # The multi-snapshot cache: the longest snapshot key the prompt starts with, or a fresh prefill.
+            reuse, cache_record = self._exact_plan(token_ids, vision, mode) if use_snapshot_cache else ("reset", None)
+            common = 0 if cache_record is None else cache_record.position
+        else:
+            common, reuse = self.reusable_prefix(token_ids, spans)
         if common and vision is not None:
             # The extension's tokens that the 1-row body would take (the alignment steps of a chunked extension, or
             # the whole forced tail of a short one) must be text: image pads never take 1-row steps.
@@ -1753,11 +1901,14 @@ class Qwen38ChatSession:
             sampling.mtp_drafting = "drafted" if drafting else refusal
         snapshot_before = self.snapshot
         restored_schedule = snapshot_before.schedule if reuse == "snapshot" and snapshot_before is not None else None
+        cache_account: dict[str, Any] | None = None if not exact else {"plan": reuse, "restored_position": common}
         try:
             self.row_token = None
             self.device_accept_records = []
             if reuse == "snapshot":
                 self._restore_prompt_snapshot()
+            elif reuse in ("device", "host"):
+                cache_account["restore_seconds"] = round(self._exact_restore(reuse, cache_record), 4)
             elif reuse == "reset":
                 self.reset()  # drops the snapshot record too: the caches below its position are rewritten from row 0
             # The snapshot stays valid until a prefill reaching its last token replaces it or a reset drops it (its
@@ -1771,6 +1922,8 @@ class Qwen38ChatSession:
             # or to the tail's own schedule.
             if reuse == "reset" or common == 0:
                 schedule = "chunked"  # a prefill from position 0 (a reset, or a new session's first request)
+                if exact:
+                    self.snapshot_cache.note("reset", None)
             elif reuse == "snapshot" and len(suffix) == 1:
                 schedule = snapshot_before.schedule
             else:
@@ -1779,7 +1932,8 @@ class Qwen38ChatSession:
             # All but the last prompt token through the chunk trace when enough rows remain after the alignment
             # steps; the last one is the first decode replay and is always teacher-forced inside the guard.  The
             # prompt-end snapshot is taken before that last token: after the hand-off, or inside the forced prefill.
-            before_last: Callable[[], None] | None = capture
+            # (The cache's snapshots replace the prompt-end one: its device buffers hold the cache's device record.)
+            before_last: Callable[[], None] | None = None if exact else capture
             # The prompt's images are the committed ones from here (the snapshot records them with the ids): the
             # spans below ``common`` are the committed prefix's own, the rest this prefill's.
             self.committed_vision = spans
@@ -1794,11 +1948,23 @@ class Qwen38ChatSession:
                     vision.digest,
                     vision.image_digests,
                 )
-            if mode == "chunked" and self.chunk_prefill_rows(len(suffix) - 1) >= CHUNK_PREFILL_MIN_ROWS:
+            if (
+                exact
+                and use_snapshot_cache
+                and vision is None
+                and mode == "chunked"
+                and self._exact_splits(len(token_ids), common)
+            ):
+                # Slabs up to the new boundary, the snapshot there, the rest: a fresh prefill's schedule from
+                # ``common`` (a slab boundary itself), so the rest of the prompt meets the chunks it would meet.
+                chunked, saved = self._exact_prefill(token_ids, common, should_stop)
+                cache_account.update(saved)
+                suffix = suffix[-1:]
+            elif mode == "chunked" and self.chunk_prefill_rows(len(suffix) - 1) >= CHUNK_PREFILL_MIN_ROWS:
                 chunked = self._prefill_chunked(suffix[:-1], suffix[-1], should_stop, prefill_vision)
                 suffix = suffix[-1:]
                 before_last = None
-                if chunked.stopped is None:
+                if chunked.stopped is None and not exact:
                     capture()
             # A stop inside the chunk driver ended the request at its hand-off: nothing more runs on the device.
             chunk_stopped = chunked is not None and chunked.stopped is not None
@@ -1910,6 +2076,7 @@ class Qwen38ChatSession:
             snapshot_captured=(
                 None if self.snapshot is None or self.snapshot is snapshot_before else self.snapshot.schedule
             ),
+            snapshot_cache=cache_account,
             prefill_tokens=prefill_tokens,
             prefill_seconds=(prefill_done_ns - started_ns) / 1e9,
             ttft_seconds=(first_ns - started_ns) / 1e9,
@@ -2514,6 +2681,21 @@ class Qwen38TracedChain:
         if position != self.snapshot.position:
             raise Qwen38ChatChainError(
                 f"restore left the device position at {position}, expected {self.snapshot.position}"
+            )
+
+    def set_restored_position(self, position: int) -> None:
+        """The host-tracked half after a host snapshot was written back into the state (the multi-snapshot cache's
+        restore): the device position, the GDN ring phases at ``position mod 4``, the PLE host context cleared and
+        the MTP step inputs marked unwritten, then the device position read back against it."""
+
+        self.built_target.model.set_generic_position(self.state, position)
+        if self.mtp is not None:
+            self.mtp.step_written = False
+        ttnn.synchronize_device(self.mesh)
+        actual = self.state.position.read()
+        if actual != position:
+            raise Qwen38ChatChainError(
+                f"host snapshot restore left the device position at {actual}, expected {position}"
             )
 
     def chunk_prefill(
