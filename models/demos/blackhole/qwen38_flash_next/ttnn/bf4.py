@@ -53,6 +53,7 @@ from ttnn.experimental.moe_compute_utils import (
 )
 
 import ttnn
+from ttnn import parallel_load
 from models.demos.blackhole.qwen38_flash_next.checkpoint import (
     CHECKPOINT_FILE_MANIFEST_SHA256,
     CHECKPOINT_TENSOR_MANIFEST_SHA256,
@@ -1248,6 +1249,51 @@ class Qwen38BF4Cache:
         self._verified_layers[key] = (record, tuple(verified_signatures))
         return record
 
+    def verify_layers(
+        self, slots: tuple[tuple[str, int], ...] | list[tuple[str, int]]
+    ) -> tuple[BF4LayerRecord | None, ...]:
+        """``verify_layer`` for each slot, hashed on a thread pool; results in slot order.
+
+        Every artifact is still SHA-256 verified against the manifest exactly as
+        ``verify_layer`` does (it is what each worker runs); only the waiting is
+        overlapped.  The first failing slot in order raises.  ``TT_PARALLEL_LOAD=0``
+        verifies serially.
+        """
+
+        slots = tuple(slots)
+        for namespace, layer_index in slots:
+            self._validate_layer_request(namespace, layer_index)
+
+        def one(slot: tuple[str, int]) -> BF4LayerRecord | None:
+            start = time.perf_counter()
+            record = self.verify_layer(*slot)
+            nbytes = 0 if record is None else record.w0_w1.bytes + record.w2.bytes
+            parallel_load.TIMELINE.add("bf4_verify", time.perf_counter() - start, nbytes)
+            return record
+
+        return tuple(parallel_load.parallel_map(one, slots))
+
+    def prefetch_layer(self, namespace: str, layer_index: int) -> int:
+        """Read a session-verified layer's two artifacts into the page cache; returns bytes read.
+
+        Trust-free and best effort: the bytes read here are discarded, and
+        ``load_layer`` still revalidates the manifest, the retained descriptors and
+        their stat signatures before the native load.  A layer that has not been
+        verified this session, or any I/O error, reads nothing.
+        """
+
+        cached = self._verified_layers.get((namespace, layer_index))
+        if cached is None:
+            return 0
+        try:
+            paths = self._validate_record(cached[0], namespace=namespace, layer_index=layer_index)
+            return sum(
+                parallel_load.read_file(path, timeline=parallel_load.TIMELINE, stage="bf4_readahead").bytes
+                for path in paths
+            )
+        except (OSError, RuntimeError):
+            return 0
+
     def _load_verified_tensors(
         self,
         mesh_device,
@@ -1991,50 +2037,63 @@ class Qwen38BF4ResidentSet(Qwen38BF4Streamer):
 
         registered_keys: list[tuple[str, int]] = []
         created_handles: list[_BF4ResidentHandle] = []
+
+        def load_one(key: tuple[str, int], _prefetched: int) -> None:
+            """The serial per-layer body: load, register, validate, record."""
+
+            namespace, layer_index = key
+            self._record_load_event(key, "attempt")
+            try:
+                returned = self.cache.load_layer(
+                    self.mesh_device,
+                    layer_index=layer_index,
+                    namespace=namespace,
+                )
+                handles, created = self._register_returned(key, returned)
+                registered_keys.append(key)
+                created_handles.extend(created)
+                if (
+                    type(returned) is not tuple
+                    or len(handles) != 2
+                    or any(handle is None for handle in handles)
+                    or handles[0] is handles[1]
+                    or len(created) != 2
+                ):
+                    raise RuntimeError(f"BF4 resident preload {key} did not return two new distinct packed tensors")
+            except BF4CleanupError as load_error:
+                # The cache owns tensors before it can return a pair.  If
+                # its best-effort cleanup fails, transfer those exact
+                # handles and their attempted-release state into this
+                # resident owner's terminal ledger before propagating.
+                _handles, created, adoption_error = self._adopt_failed_cache_load(key, load_error)
+                registered_keys.append(key)
+                created_handles.extend(created)
+                self._record_load_event(key, "failure", load_error)
+                if adoption_error is not None:
+                    raise BF4CleanupError(
+                        "BF4 cache cleanup ledger was malformed and resident ownership is terminal",
+                        primary_error=load_error,
+                        cleanup_errors=(adoption_error,),
+                        tensor_cleanup_outcomes=self._handle_cleanup_outcomes(created),
+                    ) from load_error
+                raise
+            except BaseException as load_error:
+                self._record_load_event(key, "failure", load_error)
+                raise
+            self._ready.add(key)
+            self._record_load_event(key, "success")
+
         self._preloading = True
         try:
-            for namespace, layer_index in missing:
-                key = (namespace, layer_index)
-                self._record_load_event(key, "attempt")
-                try:
-                    returned = self.cache.load_layer(
-                        self.mesh_device,
-                        layer_index=layer_index,
-                        namespace=namespace,
-                    )
-                    handles, created = self._register_returned(key, returned)
-                    registered_keys.append(key)
-                    created_handles.extend(created)
-                    if (
-                        type(returned) is not tuple
-                        or len(handles) != 2
-                        or any(handle is None for handle in handles)
-                        or handles[0] is handles[1]
-                        or len(created) != 2
-                    ):
-                        raise RuntimeError(f"BF4 resident preload {key} did not return two new distinct packed tensors")
-                except BF4CleanupError as load_error:
-                    # The cache owns tensors before it can return a pair.  If
-                    # its best-effort cleanup fails, transfer those exact
-                    # handles and their attempted-release state into this
-                    # resident owner's terminal ledger before propagating.
-                    _handles, created, adoption_error = self._adopt_failed_cache_load(key, load_error)
-                    registered_keys.append(key)
-                    created_handles.extend(created)
-                    self._record_load_event(key, "failure", load_error)
-                    if adoption_error is not None:
-                        raise BF4CleanupError(
-                            "BF4 cache cleanup ledger was malformed and resident ownership is terminal",
-                            primary_error=load_error,
-                            cleanup_errors=(adoption_error,),
-                            tensor_cleanup_outcomes=self._handle_cleanup_outcomes(created),
-                        ) from load_error
-                    raise
-                except BaseException as load_error:
-                    self._record_load_event(key, "failure", load_error)
-                    raise
-                self._ready.add(key)
-                self._record_load_event(key, "success")
+            # Read layer k+1.. into the page cache while layer k uploads.  Loads,
+            # registrations and events stay on this thread in the requested order.
+            start = time.perf_counter()
+            parallel_load.pipeline(
+                missing,
+                lambda key: self.cache.prefetch_layer(*key),
+                load_one,
+            )
+            parallel_load.TIMELINE.add("bf4_preload_wall", time.perf_counter() - start)
         except BaseException as error:
             self._rollback_preload(
                 tuple(registered_keys),

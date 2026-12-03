@@ -37,6 +37,7 @@ from pathlib import Path
 from typing import Any, Literal, Sequence
 
 import ttnn
+from ttnn import parallel_load
 from models.demos.blackhole.qwen38_flash_next.checkpoint import (
     CHECKPOINT_FILE_MANIFEST_SHA256,
     INDEX_SHA256,
@@ -897,6 +898,7 @@ class Qwen38TTNNBuilder:
         self.component_cache_root = component_cache_root
         self.bf4_cache = bf4_cache
         self.io_cache = Qwen38IOCache(io_cache_root, io_identity, mesh_contract)
+        self._dense_cache_roots = (component_cache_root, io_cache_root)
         if expert_residency == "resident":
             self.expert_streamer = Qwen38BF4ResidentSet(bf4_cache, mesh_device)
         else:
@@ -1067,7 +1069,9 @@ class Qwen38TTNNBuilder:
         missing: list[int] = []
         for layer_index in indices:
             self._validate_layer_request(namespace, layer_index)
-            record = self.bf4_cache.verify_layer(namespace, layer_index)
+        # every artifact is still hashed; the layers are hashed concurrently (ttnn.parallel_load)
+        verified = self.bf4_cache.verify_layers(tuple((namespace, layer_index) for layer_index in indices))
+        for layer_index, record in zip(indices, verified):
             if record is None:
                 missing.append(layer_index)
             else:
@@ -1363,32 +1367,42 @@ class Qwen38TTNNBuilder:
 
         if self._target_components is not None:
             return self._target_components
-        self.require_complete_backbone_bf4()
-        model_io = self._build_model_io()
-        layers = tuple(self._build_backbone_layer(spec) for spec in BACKBONE_PLAN)
-        if len(layers) != BACKBONE_LAYERS or any(layer.layer_index != slot for slot, layer in enumerate(layers)):
-            raise RuntimeError("constructed target layer tuple is not the exact ordered 48-layer stack")
-        if any(layer.expert_streamer is not self.expert_streamer for layer in layers):
-            raise RuntimeError("constructed target layers do not share exactly one BF4 streamer")
-        if tuple(index for index, layer in enumerate(layers) if layer.ple is not None) != (PLE_LAYER,):
-            raise RuntimeError("constructed target does not place PLE only at checkpoint layer 1")
-        final_mixer = self._build_final_mixer(namespace="backbone")
-        if self.expert_residency == "resident":
-            if not isinstance(self.expert_streamer, Qwen38BF4ResidentSet):
-                raise RuntimeError("resident builder did not retain the exact BF4 resident owner")
-            self.expert_streamer.preload_backbone()
-        self._attach_prefill_dense_weights(layers)
-        result = Qwen38TTNNTargetComponents(
-            identity=self.identity,
-            bf4_cache=self.bf4_cache,
-            io_cache=self.io_cache,
-            expert_streamer=self.expert_streamer,
-            model_io=model_io,
-            layers=layers,
-            final_mixer=final_mixer,
+        # Warm the page cache with this context's converted dense weights while the BF4 artifacts hash; the
+        # component builds below then read them from memory.  Trust-free: as_tensor still opens and parses each file.
+        dense_prefetch = parallel_load.BackgroundPrefetch(
+            [path for root in getattr(self, "_dense_cache_roots", ()) for path in parallel_load.iter_files(root)],
+            timeline=parallel_load.TIMELINE,
         )
-        self._target_components = result
-        return result
+        try:
+            self.require_complete_backbone_bf4()
+            model_io = self._build_model_io()
+            layers = tuple(self._build_backbone_layer(spec) for spec in BACKBONE_PLAN)
+            if len(layers) != BACKBONE_LAYERS or any(layer.layer_index != slot for slot, layer in enumerate(layers)):
+                raise RuntimeError("constructed target layer tuple is not the exact ordered 48-layer stack")
+            if any(layer.expert_streamer is not self.expert_streamer for layer in layers):
+                raise RuntimeError("constructed target layers do not share exactly one BF4 streamer")
+            if tuple(index for index, layer in enumerate(layers) if layer.ple is not None) != (PLE_LAYER,):
+                raise RuntimeError("constructed target does not place PLE only at checkpoint layer 1")
+            final_mixer = self._build_final_mixer(namespace="backbone")
+            if self.expert_residency == "resident":
+                if not isinstance(self.expert_streamer, Qwen38BF4ResidentSet):
+                    raise RuntimeError("resident builder did not retain the exact BF4 resident owner")
+                self.expert_streamer.preload_backbone()
+            self._attach_prefill_dense_weights(layers)
+            result = Qwen38TTNNTargetComponents(
+                identity=self.identity,
+                bf4_cache=self.bf4_cache,
+                io_cache=self.io_cache,
+                expert_streamer=self.expert_streamer,
+                model_io=model_io,
+                layers=layers,
+                final_mixer=final_mixer,
+            )
+            self._target_components = result
+            return result
+        finally:
+            dense_prefetch.finish()
+            parallel_load.TIMELINE.emit("qwen38-target-build")
 
     def build_target(self) -> Qwen38TTNNBuiltTarget:
         """Construct the ordinary 48-layer text model exactly once."""
