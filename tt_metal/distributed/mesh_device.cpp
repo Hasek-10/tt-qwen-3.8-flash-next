@@ -1017,6 +1017,18 @@ bool MeshDeviceImpl::close_impl(MeshDevice* pimpl_wrapper) {
             }
         }
 
+        // Release cached pinned-memory entries while the command queues are still alive. Destroying an entry
+        // drains its barrier events (PinnedMemoryImpl::~PinnedMemoryImpl -> EventSynchronize), which spins on the
+        // physical devices' completed-event counters: after the queues and devices are torn down those never
+        // advance, so a process that closed the mesh with pinned host buffers still cached (non-blocking pinned
+        // reads leave their events undrained) spun forever in close. Also needs the cluster to map chip -> MMIO
+        // IDs, so it must run before destroy_instance below, and only on the first close_impl call (this block).
+        // Skip for mock devices — they never create pinned DMA regions.
+        if (MetalContext::instance(this->get_context_id()).get_cluster().get_target_device_type() !=
+            tt::TargetDevice::Mock) {
+            experimental::PinnedMemoryCache::instance().release_for_device(*pimpl_wrapper);
+        }
+
         mesh_command_queues_.clear();
     }
 
@@ -1058,15 +1070,6 @@ bool MeshDeviceImpl::close_impl(MeshDevice* pimpl_wrapper) {
         is_internal_state_initialized = false;
         if (distributed_context_) {
             distributed_context_.reset();
-        }
-
-        // Release cached pinned-memory entries while MetalContext is still alive
-        // (needs the cluster to map chip -> MMIO IDs). Must run before
-        // destroy_instance below, and only on the first close_impl call.
-        // Skip for mock devices — they never create pinned DMA regions.
-        if (MetalContext::instance(this->get_context_id()).get_cluster().get_target_device_type() !=
-            tt::TargetDevice::Mock) {
-            experimental::PinnedMemoryCache::instance().release_for_device(*pimpl_wrapper);
         }
     }
 
