@@ -266,6 +266,64 @@ class Qwen38TTNNSnapshotStore:
             snapshot.packs = {}
         return freed
 
+    def reserve(self, chunk_count: int, pack_sets: int = 0) -> dict[str, Any]:
+        """The pools filled to ``chunk_count`` chunks and ``pack_sets`` pack sets (at most ``PACK_POOL_MAX``, the idle
+        sets kept) at start (``--snapshot-cache-reserve-gb``), and every pooled buffer then written once from the
+        device, so no later save pays for a buffer's first use.  A first use is the page faults of a new buffer and,
+        with the IOMMU translating, tt-metal's pin of each device shard: a host copy pins its target in the
+        pinned-memory cache (``TT_METAL_PINNED_MEMORY_CACHE_LIMIT_BYTES``, 4 GiB unless set) and later copies into it
+        are direct device writes, while the cache keeps it.  Under a limit smaller than the pools the cache evicts, so a
+        save re-pins what it takes; in passthrough nothing is pinned and only the page faults move here.  The bytes
+        written are overwritten by the save that takes the buffer (pooled buffers hold nothing).  Returns the start-up
+        record."""
+
+        if isinstance(chunk_count, bool) or type(chunk_count) is not int or chunk_count < 0:
+            raise ValueError(f"reserve takes a chunk count >= 0, got {chunk_count!r}")
+        if isinstance(pack_sets, bool) or type(pack_sets) is not int or not 0 <= pack_sets <= PACK_POOL_MAX:
+            raise ValueError(f"reserve takes 0..{PACK_POOL_MAX} pack sets, got {pack_sets!r}")
+        started = time.perf_counter_ns()
+        self._template_chunk()
+        while self.chunks_allocated < chunk_count:
+            self.chunk_pool.append(host_tensor_like(self._chunk_template, self.mesh))
+            self.chunks_allocated += 1
+        templates = self._template_packs()
+        while self.packs_allocated < pack_sets:
+            self.pack_pool.append(
+                {
+                    name: {family_name: host_tensor_like(template, self.mesh) for family_name, template in sets.items()}
+                    for name, sets in templates.items()
+                }
+            )
+            self.packs_allocated += 1
+        allocated = time.perf_counter_ns()
+        first = next(iter(self.pagers.values()))
+        with ttnn.corruptible_allocation_scope(self.mesh):
+            # Any chunk-shaped device rows will do: the first KV cache's leading rows, read into every pooled chunk.
+            part = slice_owned(first.layout.kv[0], (0, 0, 0, 0), (1, 1, self.chunk_rows, KV_WIDTH))
+            try:
+                for index, tensor in enumerate(self.chunk_pool, start=1):
+                    ttnn.copy_device_to_host_tensor(part, tensor, blocking=False, cq_id=first.cq_id)
+                    if index % 256 == 0:
+                        first._fence()
+                first._fence()
+            finally:
+                _deallocate(part)
+            for packs in self.pack_pool:
+                for name, pager in self.pagers.items():
+                    for family_name, pack in pager.packs.items():
+                        ttnn.copy_device_to_host_tensor(
+                            pack, packs[name][family_name], blocking=False, cq_id=pager.cq_id
+                        )
+                    pager._fence()
+        written = time.perf_counter_ns()
+        return {
+            "chunks": len(self.chunk_pool),
+            "pack_sets": len(self.pack_pool),
+            "bytes": self.pooled_bytes,
+            "allocate_s": round((allocated - started) / 1e9, 2),
+            "write_s": round((written - allocated) / 1e9, 2),
+        }
+
     def trim(self) -> int:
         """Every pooled buffer freed (the templates kept); the bytes returned to the allocator."""
 

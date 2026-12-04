@@ -2463,6 +2463,7 @@ def prepare_snapshot_store(chain, state: dict[str, Any]) -> dict[str, Any]:
     store.  Returns the start-up record."""
 
     from models.demos.blackhole.qwen38_flash_next.ttnn import mtp_lanes
+    from models.demos.blackhole.qwen38_flash_next.ttnn import snapshot_store as snapshot_store_module
     from models.demos.blackhole.qwen38_flash_next.ttnn.lanes import Qwen38LaneLayout, Qwen38TTNNLanePager
     from models.demos.blackhole.qwen38_flash_next.ttnn.snapshot_store import Qwen38TTNNSnapshotStore
 
@@ -2495,6 +2496,12 @@ def prepare_snapshot_store(chain, state: dict[str, Any]) -> dict[str, Any]:
     after = hardware_profiles.symmetric_mesh_dram_memory(mesh, tuple(contract.physical_ids))
     store = Qwen38TTNNSnapshotStore(pagers, chunk_rows=mtp_lanes.kv_scratch_rows(model.allocated_context))
     warm = store.warm(lambda tensor: [ttnn.to_torch(local) for local in ttnn.get_device_tensors(tensor)])
+    # --snapshot-cache-reserve-gb: the chunk pool filled and written once now (pinned under IOMMU translation, within
+    # the pinned-memory cache's limit), with the idle pack sets the store keeps.
+    reserve = None
+    if state.get("reserve_bytes"):
+        reserve = store.reserve(state["reserve_bytes"] // store.chunk_bytes, snapshot_store_module.PACK_POOL_MAX)
+        reserve["pinned_memory_cache_limit_bytes"] = os.environ.get("TT_METAL_PINNED_MEMORY_CACHE_LIMIT_BYTES")
     for pager in pagers.values():
         for tensor in pager.packs.values():
             ttnn.mark_corruptible(tensor)
@@ -2506,6 +2513,7 @@ def prepare_snapshot_store(chain, state: dict[str, Any]) -> dict[str, Any]:
         "dram_before": before,
         "dram_after_pagers": after,
         "warm": warm,
+        "reserve": reserve,
         "seconds": round(time.perf_counter() - started, 2),
     }
 
@@ -2746,6 +2754,17 @@ def _parser() -> argparse.ArgumentParser:
         "rest, bitwise a fresh prefill's output, so interleaved conversations resume (about 0.92 GB per state plus "
         "52 KB per prompt token at a 256k context; the least recently used states go first; docs/SERVER.md)",
     )
+    parser.add_argument(
+        "--snapshot-cache-reserve-gb",
+        type=float,
+        default=0.0,
+        metavar="GB",
+        help="fill the snapshot cache's chunk pool to this many GiB at start (at most --snapshot-cache-gb; 0, the "
+        "default: buffers are made on first use) and write each buffer once, with the two idle pack sets: under IOMMU "
+        "translation that pins them in tt-metal's pinned-memory cache, whose limit "
+        "TT_METAL_PINNED_MEMORY_CACHE_LIMIT_BYTES (4 GiB unless set) must exceed them for saves to stay direct device "
+        "writes; in passthrough only the page faults move to the start (docs/SERVER.md)",
+    )
     return parser
 
 
@@ -2832,6 +2851,11 @@ def main() -> int:
         raise SystemExit("--lanes-conversations needs --prefill-mode chunked (a checkpoint splits the chunked prefill)")
     if not 0.0 <= args.snapshot_cache_gb <= SNAPSHOT_CACHE_GB_MAX:
         raise SystemExit(f"--snapshot-cache-gb takes 0..{SNAPSHOT_CACHE_GB_MAX:g}, got {args.snapshot_cache_gb:g}")
+    if not 0.0 <= args.snapshot_cache_reserve_gb <= args.snapshot_cache_gb:
+        raise SystemExit(
+            f"--snapshot-cache-reserve-gb takes 0..--snapshot-cache-gb ({args.snapshot_cache_gb:g}), got "
+            f"{args.snapshot_cache_reserve_gb:g}"
+        )
     if args.snapshot_cache_gb and (
         lanes_switch is not None or args.prefill_slab is None or args.prefill_mode != "chunked"
     ):
@@ -3172,7 +3196,10 @@ def main() -> int:
                     )
                 lanes_session.prepare(opened_chain)
 
-        snapshot_state: dict[str, Any] = {"store": None}
+        snapshot_state: dict[str, Any] = {
+            "store": None,
+            "reserve_bytes": int(args.snapshot_cache_reserve_gb * snapshot_cache_module.GIB),
+        }
         if args.snapshot_cache_gb:
 
             def snapshot_warm_hook(opened_chain) -> None:

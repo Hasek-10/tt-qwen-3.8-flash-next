@@ -32,6 +32,8 @@
 #                           not --lanes): prompts that cross a slab boundary keep their state there in host memory and a
 #                           later prompt that starts with it resumes from it, bitwise a fresh prefill's output (about
 #                           0.92 GB per state plus 52 KB per prompt token at 256k; least recently used first out)
+#   --snapshot-cache-reserve-gb GB  fill and write the snapshot cache's host pools at start (at most the budget;
+#                           pinned under IOMMU translation within TT_METAL_PINNED_MEMORY_CACHE_LIMIT_BYTES)
 #   --stall-seconds N       a request with no completed device step for N seconds ends the server with exit 1 so a
 #                           supervisor restarts it (default 300; every decode step, prefill event and admission from
 #                           the queue restarts the clock, so a long prompt never trips it); 0 disables the watchdog
@@ -71,7 +73,7 @@ die() { printf 'run_qwen38_chat_server: %s\n' "$*" >&2; exit 2; }
 usage() { sed -n '2,/^[^#]/s/^# \{0,1\}//p' "$0" >&2; exit 2; }  # the comment block above, however long
 
 profile= instance=0 devices= checkpoint= cache_root= allocated_context=32768 mtp= port=8000 host=0.0.0.0 long_chunks=
-prefill_slab= lanes= lanes_stall_budget= lanes_prefix_reuse= lanes_conversations= snapshot_cache_gb=
+prefill_slab= lanes= lanes_stall_budget= lanes_prefix_reuse= lanes_conversations= snapshot_cache_gb= snapshot_cache_reserve_gb=
 acceptance= acceptance_prompts= require_json_96= prepare_only= bf4_stage_limit= bf4_corpus= bf4_corpus_verification=
 serve_seconds= python= validate_only= prefill_mode=chunked sampling=1 stall_seconds=300
 agreement_reference= agreement_parts= agreement_full_logits=
@@ -92,6 +94,7 @@ while [[ $# -gt 0 ]]; do
         --lanes-prefix-reuse) lanes_prefix_reuse=1; shift ;;
         --lanes-conversations) lanes_conversations=${2-}; shift 2 ;;
         --snapshot-cache-gb) snapshot_cache_gb=${2-}; shift 2 ;;
+        --snapshot-cache-reserve-gb) snapshot_cache_reserve_gb=${2-}; shift 2 ;;
         --stall-seconds) stall_seconds=${2-}; shift 2 ;;
         --port) port=${2-}; shift 2 ;;
         --host) host=${2-}; shift 2 ;;
@@ -134,6 +137,10 @@ done
     || die "--snapshot-cache-gb takes a number of GiB, got $snapshot_cache_gb"
 [[ -z "$snapshot_cache_gb" || -n "$prefill_slab" ]] || die "--snapshot-cache-gb needs --prefill-slab"
 [[ -z "$snapshot_cache_gb" || -z "$lanes" ]] || die "--snapshot-cache-gb is the single stream's (not with --lanes)"
+[[ -z "$snapshot_cache_reserve_gb" || "$snapshot_cache_reserve_gb" =~ ^[0-9]+(\.[0-9]+)?$ ]] \
+    || die "--snapshot-cache-reserve-gb takes a number of GiB, got $snapshot_cache_reserve_gb"
+[[ -z "$snapshot_cache_reserve_gb" || -n "$snapshot_cache_gb" ]] \
+    || die "--snapshot-cache-reserve-gb needs --snapshot-cache-gb"
 [[ -z "$lanes" ]] || sampling=  # the lanes resolve by argmax: the server refuses --sampling beside --lanes
 [[ -z "${TT_METAL_HOME:-}" || "$(cd -- "$TT_METAL_HOME" && pwd -P)" == "$REPO_ROOT" ]] \
     || die "TT_METAL_HOME=$TT_METAL_HOME is not this checkout ($REPO_ROOT); unset it or run that checkout's launcher"
@@ -238,6 +245,7 @@ fi
 [[ -z "$lanes_prefix_reuse" ]] || args+=(--lanes-prefix-reuse)
 [[ -z "$lanes_conversations" ]] || args+=(--lanes-conversations "$lanes_conversations")
 [[ -z "$snapshot_cache_gb" ]] || args+=(--snapshot-cache-gb "$snapshot_cache_gb")
+[[ -z "$snapshot_cache_reserve_gb" ]] || args+=(--snapshot-cache-reserve-gb "$snapshot_cache_reserve_gb")
 [[ -z "$long_chunks" ]] || args+=(--long-chunks)
 if [[ -n "$prefill_slab" ]]; then
     [[ "$prefill_slab" =~ ^[0-9]+$ && $((prefill_slab % 128)) == 0 && "$prefill_slab" -ge 256 && "$prefill_slab" -le 4096 ]] \

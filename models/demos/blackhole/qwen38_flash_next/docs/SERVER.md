@@ -467,6 +467,19 @@ identical (12 of 12) and its host buffers within the budget, but least-recently-
 larger than the budget evicts the state needed next: 8 evictions, 9 of 12 turns fresh, 620 s against 658 s.  Size
 the budget for the conversations that interleave (64 GiB holds about four at 200k).
 
+**Reserved and pinned buffers (`--snapshot-cache-reserve-gb GB`, opt-in).**  The store makes a chunk or pack buffer
+on its first save and pools it afterwards, so a save that reaches a new high-water mark pays the buffer's first use:
+its page faults and, with the chips' IOMMU translating (DMA-FQ), tt-metal's pin of each device shard (a host copy pins
+its target in the pinned-memory cache; later copies into a pinned buffer are direct device writes).  The cache's limit
+is `TT_METAL_PINNED_MEMORY_CACHE_LIMIT_BYTES`, 4 GiB unless set: a 186k-token state is about 9.3 GiB of chunks, so
+under the default the cache evicts and every large save re-pins (measured 2026-12-04, translated: C1's first save
+2.8 s against 1.6 s in passthrough, while a repeat save into pinned chunks took 0.05 s against 0.10 s).  The flag
+fills the chunk pool to `GB` GiB (at most the budget; the budget still bounds the live bytes, not the pooled ones) and
+the two idle pack sets at start, and writes each buffer once from the device, so the pins and faults happen there;
+set the limit above the reserve plus the pack sets (for example 72 GiB for a 64 GiB reserve).  In passthrough nothing
+is pinned and only the page faults move to the start.  `READY.snapshot_cache.prepare.reserve` records the buffers,
+bytes and seconds.
+
 `/health.snapshot_cache` carries the budget, the live, pooled and allocated bytes, the kept positions, the device
 record's and the counts (plans by kind, restored tokens, saves, skips, evictions); every response's
 `qwen38.snapshot_cache` the request's plan, the restored position and seconds, and the save on the way (position,

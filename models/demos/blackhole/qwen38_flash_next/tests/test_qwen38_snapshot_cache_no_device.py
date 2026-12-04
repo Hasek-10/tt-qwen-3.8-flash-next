@@ -144,6 +144,27 @@ def test_the_store_copies_new_chunks_shares_held_ones_and_pools_freed_buffers(fa
     assert store.chunks_allocated == allocated
 
 
+def test_reserve_fills_the_pools_and_writes_every_pooled_buffer_once(fake_ttnn, expect_error) -> None:
+    store, pagers = _store()
+    record = store.reserve(5, 2)
+    assert store.chunks_allocated == 5 and len(store.chunk_pool) == 5 and store.chunks_live == 0
+    assert store.packs_allocated == 2 and len(store.pack_pool) == 2 and store.packs_live == 0
+    # every pooled chunk was written from one chunk-shaped slice, every pooled pack set from the pagers' packs
+    assert fake_ttnn["slices"] == [("b0", 0, 4)]
+    assert all(tensor.content == (("b0", 0), ("b0", 1), ("b0", 2), ("b0", 3)) for tensor in store.chunk_pool)
+    assert [packs["backbone"]["compressed"].content for packs in store.pack_pool] == ["b-compressed"] * 2
+    assert record["chunks"] == 5 and record["pack_sets"] == 2 and record["bytes"] == store.pooled_bytes
+    # saves take reserved buffers before allocating, and a second reserve tops up without shrinking
+    store.release(store.save(12))
+    assert store.chunks_allocated == 9 and store.packs_allocated == 2
+    store.reserve(3)
+    assert store.chunks_allocated == 9 and len(store.chunk_pool) == 9
+    with expect_error(ValueError, match="pack sets"):
+        store.reserve(1, store_module.PACK_POOL_MAX + 1)
+    with expect_error(ValueError, match="chunk count"):
+        store.reserve(-1)
+
+
 def test_a_restore_writes_every_held_chunk_at_its_rows_and_leaves_the_rest(fake_ttnn) -> None:
     store, pagers = _store()
     snapshot = store.save(10)
