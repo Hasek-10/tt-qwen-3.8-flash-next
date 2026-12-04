@@ -74,10 +74,72 @@ def test_large_read_only_file_backed_tensor_upload(tmp_path, device):
     file_name = tmp_path / "large_read_only.tensorbin"
     ttnn.dump_tensor(str(file_name), host_tensor)
 
-    # load_tensor opens the file O_RDONLY and maps it PROT_READ | MAP_PRIVATE before uploading.
+    # load_tensor opens the file O_RDONLY and maps it PROT_READ | MAP_SHARED (MAP_PRIVATE where the
+    # filesystem refuses a shared mapping) before uploading.
     device_tensor = ttnn.load_tensor(str(file_name), device=device)
     result = ttnn.to_torch(device_tensor)
     assert torch.equal(result, torch_tensor)
+
+
+def _dump_host_tensor(directory, name="tensor.tensorbin", seed=0):
+    torch.manual_seed(seed)
+    torch_tensor = torch.rand((1, 1, 64, 96), dtype=torch.bfloat16)
+    file_name = directory / name
+    ttnn.dump_tensor(str(file_name), ttnn.from_torch(torch_tensor, dtype=ttnn.bfloat16))
+    return file_name, torch_tensor
+
+
+def _mapping_permissions(file_name):
+    """The permission fields of this process's mappings of `file_name`, from /proc/self/maps."""
+    target = os.path.realpath(file_name)
+    permissions = []
+    with open("/proc/self/maps") as maps:
+        for line in maps:
+            fields = line.rstrip("\n").split(maxsplit=5)
+            if len(fields) == 6 and fields[5] == target:
+                permissions.append(fields[1])
+    return permissions
+
+
+def test_load_tensor_maps_the_file_shared(tmp_path):
+    """load_tensor maps the file MAP_SHARED (r--s). A device-read-only pin of a MAP_PRIVATE file mapping first
+    copies every page, and where the page cache holds the file in PMD-sized folios it never returns on kernels
+    without the PMD unshare fix (ttnn/core/tensor/flatbuffer/tensor_file_io.hpp)."""
+    file_name, torch_tensor = _dump_host_tensor(tmp_path)
+    loaded = ttnn.load_tensor(str(file_name))
+    assert _mapping_permissions(file_name) == ["r--s"]
+    assert torch.equal(ttnn.to_torch(loaded), torch_tensor)
+
+
+def test_dump_tensor_replaces_a_loaded_file(tmp_path):
+    """Dumping over a file a tensor was loaded from replaces the file instead of rewriting it: the loaded tensor,
+    which maps the old file, keeps its contents, and no temporary file is left behind."""
+    file_name, original = _dump_host_tensor(tmp_path, seed=0)
+    loaded = ttnn.load_tensor(str(file_name))
+    inode = file_name.stat().st_ino
+    _, replacement = _dump_host_tensor(tmp_path, seed=1)
+    assert not torch.equal(original, replacement)
+    assert file_name.stat().st_ino != inode
+    assert torch.equal(ttnn.to_torch(loaded), original)
+    assert torch.equal(ttnn.to_torch(ttnn.load_tensor(str(file_name))), replacement)
+    assert sorted(path.name for path in tmp_path.iterdir()) == [file_name.name]
+
+
+@pytest.mark.parametrize("mode", [0o600, 0o664])
+def test_dump_tensor_keeps_the_replaced_files_permissions(tmp_path, mode):
+    """The replacement gets the replaced file's exact mode, so under umask 022 replacing a 0600 cache file does not
+    publish it as 0644 and replacing a 0664 one does not drop group write; a new file still follows the umask."""
+    file_name, torch_tensor = _dump_host_tensor(tmp_path)
+    file_name.chmod(mode)
+    old_umask = os.umask(0o022)
+    try:
+        _dump_host_tensor(tmp_path)
+        fresh, _ = _dump_host_tensor(tmp_path, name="fresh.tensorbin")
+    finally:
+        os.umask(old_umask)
+    assert file_name.stat().st_mode & 0o777 == mode
+    assert fresh.stat().st_mode & 0o777 == 0o644
+    assert torch.equal(ttnn.to_torch(ttnn.load_tensor(str(file_name))), torch_tensor)
 
 
 core_ranges = ttnn.num_cores_to_corerangeset(56, [8, 7], True)

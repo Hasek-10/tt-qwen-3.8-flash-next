@@ -84,6 +84,31 @@ def test_overlapped_tensor_roundtrip_single_lane(tmp_path, device, dtype):
     assert torch.equal(orig_torch, loaded_torch)
 
 
+def test_dump_overlapped_tensors_replaces_a_loaded_file(tmp_path, device):
+    """Dumping overlapped tensors over the file another set was loaded from replaces the file instead of rewriting
+    it, so the loaded views, which map the old file MAP_SHARED, keep their contents."""
+    crs = ttnn.CoreRangeSet({ttnn.CoreRange(ttnn.CoreCoord(0, 0), ttnn.CoreCoord(3, 3))})
+    spec = OverlappedTensorSpec(core_range_set=crs, raw_tensor_shape=(512, 512), dtype=ttnn.bfloat16)
+    file_name = tmp_path / "replaced.overlappedtensorbin"
+
+    def dump(seed):
+        torch.manual_seed(seed)
+        views = overlap_tensors([OverlapEntry("t1", torch.randn(512, 512, dtype=torch.bfloat16), spec)], device=device)
+        ttnn._ttnn.tensor.dump_overlapped_tensors(str(file_name), views)
+        return ttnn.to_torch(views["t1"].fused_tensor)
+
+    original = dump(0)
+    loaded = ttnn._ttnn.tensor.load_overlapped_tensors(str(file_name))
+    inode = file_name.stat().st_ino
+    replacement = dump(1)
+    assert not torch.equal(original, replacement)
+    assert file_name.stat().st_ino != inode
+    assert torch.equal(ttnn.to_torch(loaded["t1"].fused_tensor), original)
+    reloaded = ttnn._ttnn.tensor.load_overlapped_tensors(str(file_name))
+    assert torch.equal(ttnn.to_torch(reloaded["t1"].fused_tensor), replacement)
+    assert sorted(path.name for path in tmp_path.iterdir()) == [file_name.name]
+
+
 @pytest.mark.parametrize("dtype", [ttnn.bfloat4_b, ttnn.bfloat8_b, ttnn.bfloat16])
 def test_overlapped_tensor_roundtrip_multi_lane(tmp_path, device, dtype):
     """Roundtrip: two lanes with different core ranges, primary dtype parameterized."""

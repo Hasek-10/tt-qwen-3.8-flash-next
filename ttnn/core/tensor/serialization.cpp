@@ -25,6 +25,7 @@
 
 #include "tensor/tensor_spec.hpp"
 #include "tensor/flatbuffer/tensor_flatbuffer.hpp"
+#include "tensor/flatbuffer/tensor_file_io.hpp"
 #include "ttnn/distributed/host_ccl.hpp"
 
 namespace ttnn {
@@ -69,15 +70,6 @@ void dump_tensor_flatbuffer_impl(const std::string& file_name, const Tensor& ten
         }
     }
 
-    FILE* output_file = fopen(file_name.c_str(), "wb");
-    TT_FATAL(
-        output_file != nullptr, "Cannot open \"{}\" for writing: errno={} \"{}\"", file_name, errno, strerror(errno));
-    auto cleanup = ttsl::make_cleanup([f = output_file, &file_name]() {
-        if (f && fclose(f) != 0) {
-            log_warning(tt::LogAlways, "Failed to close \"{}\"", file_name);
-        }
-    });
-
     std::vector<HostBuffer> buffers;
     flatbuffers::FlatBufferBuilder builder;
     auto tensor_offset = ttnn::to_flatbuffer(cpu_tensor, builder, buffers);
@@ -88,16 +80,17 @@ void dump_tensor_flatbuffer_impl(const std::string& file_name, const Tensor& ten
     builder.Finish(tensor_offset);
 
     const uint64_t header_size = builder.GetSize();
-    safe_fwrite_bytes(&header_size, sizeof(header_size), output_file, file_name, "tensor header size");
-    safe_fwrite_bytes(builder.GetBufferPointer(), header_size, output_file, file_name, "tensor header");
+    // Replace the file rather than rewrite it: a tensor loaded from it maps it MAP_SHARED (see tensor_file_io.hpp).
+    tensor_file_io::replace_tensor_file(file_name, [&](FILE* output_file) {
+        safe_fwrite_bytes(&header_size, sizeof(header_size), output_file, file_name, "tensor header size");
+        safe_fwrite_bytes(builder.GetBufferPointer(), header_size, output_file, file_name, "tensor header");
 
-    for (const auto& buffer : buffers) {
-        auto buffer_view = buffer.view_bytes();
-        TT_FATAL(!buffer_view.empty(), "Unexpected empty buffer during tensor serialization");
-        safe_fwrite_bytes(buffer_view.data(), buffer_view.size(), output_file, file_name, "tensor data");
-    }
-
-    TT_FATAL(fflush(output_file) == 0, "Failed to flush \"{}\": errno={} \"{}\"", file_name, errno, strerror(errno));
+        for (const auto& buffer : buffers) {
+            auto buffer_view = buffer.view_bytes();
+            TT_FATAL(!buffer_view.empty(), "Unexpected empty buffer during tensor serialization");
+            safe_fwrite_bytes(buffer_view.data(), buffer_view.size(), output_file, file_name, "tensor data");
+        }
+    });
 
     if (mode == DumpTensorMode::DISTRIBUTED_GATHER) {
         const auto& ctx = tt::tt_metal::distributed::multihost::DistributedContext::get_current_world();
@@ -121,14 +114,11 @@ Tensor load_tensor_flatbuffer(const std::string& file_name, tt::tt_metal::distri
     size_t file_size = file_stat.st_size;
     TT_FATAL(file_size >= sizeof(uint64_t), "Tensor file \"{}\" is too small to be valid", file_name);
 
-    // Mmap the file to read tensor data lazily.
-    void* mmap_addr = mmap(nullptr, file_size, PROT_READ, MAP_PRIVATE, fd, 0);
-    TT_FATAL(mmap_addr != MAP_FAILED, "Failed to mmap file \"{}\": {}", file_name, strerror(errno));
+    // Mmap the file to read tensor data lazily: MAP_SHARED, so a pinned upload pins the page cache in place.
+    std::shared_ptr<void> mapping = tensor_file_io::map_tensor_file(fd, file_size, file_name);
+    MemoryPin memory_pin(mapping);
 
-    std::shared_ptr<void> mmap_ptr(mmap_addr, [file_size](void* addr) { munmap(addr, file_size); });
-    MemoryPin memory_pin(mmap_ptr);
-
-    auto* file_data = static_cast<std::byte*>(mmap_addr);
+    auto* file_data = static_cast<std::byte*>(mapping.get());
     uint64_t header_size = 0;
     std::memcpy(&header_size, file_data, sizeof(header_size));
     TT_FATAL(

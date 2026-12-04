@@ -22,6 +22,7 @@
 #include <tt_stl/cleanup.hpp>
 
 #include "tensor/flatbuffer/overlapped_tensor_flatbuffer.hpp"
+#include "tensor/flatbuffer/tensor_file_io.hpp"
 #include "ttnn/distributed/host_ccl.hpp"
 
 namespace ttnn {
@@ -71,19 +72,6 @@ void dump_overlapped_tensors(const std::string& file_name, const std::vector<Ove
 
     const auto& ctx = tt::tt_metal::distributed::multihost::DistributedContext::get_current_world();
     if (ctx->rank() == tt::tt_metal::distributed::multihost::Rank(0)) {
-        FILE* output_file = fopen(file_name.c_str(), "wb");
-        TT_FATAL(
-            output_file != nullptr,
-            "Cannot open \"{}\" for writing: errno={} \"{}\"",
-            file_name,
-            errno,
-            strerror(errno));
-        auto cleanup = ttsl::make_cleanup([f = output_file, &file_name]() {
-            if (f && fclose(f) != 0) {
-                log_warning(tt::LogAlways, "Failed to close \"{}\"", file_name);
-            }
-        });
-
         std::vector<HostBuffer> buffers;
         flatbuffers::FlatBufferBuilder builder;
         auto root_offset = ttnn::overlapped_tensors_to_flatbuffer(cpu_views, builder, buffers);
@@ -91,17 +79,17 @@ void dump_overlapped_tensors(const std::string& file_name, const std::vector<Ove
         builder.Finish(root_offset);
 
         const uint64_t header_size = builder.GetSize();
-        safe_fwrite(&header_size, sizeof(header_size), output_file, file_name, "header size");
-        safe_fwrite(builder.GetBufferPointer(), header_size, output_file, file_name, "header");
+        // Replace the file rather than rewrite it: views loaded from it map it MAP_SHARED (see tensor_file_io.hpp).
+        tensor_file_io::replace_tensor_file(file_name, [&](FILE* output_file) {
+            safe_fwrite(&header_size, sizeof(header_size), output_file, file_name, "header size");
+            safe_fwrite(builder.GetBufferPointer(), header_size, output_file, file_name, "header");
 
-        for (const auto& buffer : buffers) {
-            auto buffer_view = buffer.view_bytes();
-            TT_FATAL(!buffer_view.empty(), "Unexpected empty buffer during serialization");
-            safe_fwrite(buffer_view.data(), buffer_view.size(), output_file, file_name, "tensor data");
-        }
-
-        TT_FATAL(
-            fflush(output_file) == 0, "Failed to flush \"{}\": errno={} \"{}\"", file_name, errno, strerror(errno));
+            for (const auto& buffer : buffers) {
+                auto buffer_view = buffer.view_bytes();
+                TT_FATAL(!buffer_view.empty(), "Unexpected empty buffer during serialization");
+                safe_fwrite(buffer_view.data(), buffer_view.size(), output_file, file_name, "tensor data");
+            }
+        });
     }
     ctx->barrier();
 }
@@ -117,13 +105,10 @@ std::vector<OverlappedTensorView> load_overlapped_tensors(
     size_t file_size = file_stat.st_size;
     TT_FATAL(file_size >= sizeof(uint64_t), "File \"{}\" is too small to be valid", file_name);
 
-    void* mmap_addr = mmap(nullptr, file_size, PROT_READ, MAP_PRIVATE, fd, 0);
-    TT_FATAL(mmap_addr != MAP_FAILED, "Failed to mmap file \"{}\": {}", file_name, strerror(errno));
+    std::shared_ptr<void> mapping = tensor_file_io::map_tensor_file(fd, file_size, file_name);
+    MemoryPin memory_pin(mapping);
 
-    std::shared_ptr<void> mmap_ptr(mmap_addr, [file_size](void* addr) { munmap(addr, file_size); });
-    MemoryPin memory_pin(mmap_ptr);
-
-    auto* file_data = static_cast<std::byte*>(mmap_addr);
+    auto* file_data = static_cast<std::byte*>(mapping.get());
     uint64_t header_size = 0;
     std::memcpy(&header_size, file_data, sizeof(header_size));
     TT_FATAL(
