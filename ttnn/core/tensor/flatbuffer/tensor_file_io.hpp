@@ -48,7 +48,8 @@ namespace ttnn::tensor_file_io {
 // so only other writers can do that.
 //
 // Some filesystems accept MAP_PRIVATE but refuse MAP_SHARED (FUSE in direct-I/O mode fails it with ENODEV).  The
-// mapping then falls back to MAP_PRIVATE, which loads correctly and keeps the cost above for pinned uploads.
+// mapping then falls back to MAP_PRIVATE, which loads correctly; PinnedMemoryCache declines read-only pins of private
+// file mappings (#63423), so uploads from it are copied rather than pinned.
 inline std::shared_ptr<void> map_tensor_file(int fd, size_t file_size, std::string_view file_name) {
     void* mapping = mmap(nullptr, file_size, PROT_READ, MAP_SHARED, fd, 0);
     if (mapping == MAP_FAILED) {
@@ -65,9 +66,8 @@ inline std::shared_ptr<void> map_tensor_file(int fd, size_t file_size, std::stri
         std::call_once(private_mapping_warned, [&] {
             log_warning(
                 tt::LogMetal,
-                "Mapped \"{}\" MAP_PRIVATE because MAP_SHARED failed with \"{}\". Uploading a tensor loaded from a "
-                "privately mapped file through pinned memory first copies every page of it into anonymous memory. "
-                "Reported for the first such file only.",
+                "Mapped \"{}\" MAP_PRIVATE because MAP_SHARED failed with \"{}\". Uploads of tensors loaded from a "
+                "privately mapped file are copied rather than pinned. Reported for the first such file only.",
                 file_name,
                 strerror(shared_errno));
         });
