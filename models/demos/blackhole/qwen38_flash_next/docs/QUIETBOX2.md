@@ -145,6 +145,63 @@ had a median of 2.2 s and a 90th percentile of 18.5 s (2026-10-30 to 10-31).
    before every start.
    The server drains the request in flight on SIGTERM, then closes the mesh. tt-metal pins host memory, so the
    service needs `LimitMEMLOCK=infinity`. The server has no authentication: keep it on loopback or a private bridge.
+   **Opt-in: the two-process form.** The device daemon keeps the mesh, the resident weights, the traces and the
+   lane scheduler, and serves them on a Unix socket instead of the port. The HTTP front end (API, chat template,
+   tokenizer) is a separate process that opens no device, so a change to the front end restarts in seconds while
+   the daemon keeps serving. A change to the model or device code still restarts the daemon at the full start
+   (`tools/qwen38_device_link.py` says what crosses the socket). In place of the unit above:
+
+   ```ini
+   # /etc/systemd/system/qwen38-device.service
+   [Unit]
+   Description=Qwen3.8-Flash-Next device daemon (6 lanes, 64k)
+   After=network-online.target
+   StartLimitIntervalSec=0
+
+   [Service]
+   User=ttuser
+   WorkingDirectory=/data/flash-next
+   RuntimeDirectory=qwen38
+   RuntimeDirectoryPreserve=restart
+   ExecStartPre=-/usr/bin/python3 -I /data/flash-next/models/demos/blackhole/qwen38_flash_next/tools/reset_if_needed.py \
+       --cache-root /data/qwen38-cache --smi /home/ttuser/.tenstorrent-venv/bin/tt-smi
+   ExecStart=/data/flash-next/models/demos/blackhole/qwen38_flash_next/tools/run_qwen38_chat_server.sh --profile qb2 --allocated-context 65536 --mtp 4 --lanes 6 --prefill-slab 2048 --lanes-prefix-reuse --lanes-conversations 20 --checkpoint /data/Qwen3.8-Flash-Next --cache-root /data/qwen38-cache --device-socket /run/qwen38/device.sock
+   Restart=on-failure
+   RestartSec=30
+   TimeoutStopSec=180
+   LimitMEMLOCK=infinity
+
+   [Install]
+   WantedBy=multi-user.target
+   ```
+
+   ```ini
+   # /etc/systemd/system/qwen38-frontend.service
+   [Unit]
+   Description=Qwen3.8-Flash-Next HTTP front end
+   After=qwen38-device.service
+   Wants=qwen38-device.service
+   StartLimitIntervalSec=0
+
+   [Service]
+   User=ttuser
+   WorkingDirectory=/data/flash-next
+   ExecStart=/data/flash-next/models/demos/blackhole/qwen38_flash_next/tools/run_qwen38_chat_frontend.sh --device-socket /run/qwen38/device.sock --checkpoint /data/Qwen3.8-Flash-Next --cache-root /data/qwen38-cache --host 127.0.0.1 --port 8000
+   Restart=always
+   RestartSec=1
+   TimeoutStopSec=60
+
+   [Install]
+   WantedBy=multi-user.target
+   ```
+
+   `systemctl restart qwen38-frontend` restarts the API alone, in seconds. Requests in flight end with finish
+   `shutdown`, as on a stop of the one-process server. The front end waits up to 15 minutes for the daemon's socket
+   (`--connect-timeout-seconds`), so it can start first. A daemon that fails tells the front end, which exits and is
+   restarted, then waits for the daemon to be ready again. The stall watchdog (`--stall-seconds`) runs in the
+   daemon, since it owns the device. The daemon's runs keep their `q38-chat-server-*` names, which
+   `reset_if_needed.py` reads, and the front end's runs are `q38-chat-frontend-*`. `/health` and the replies are
+   the same in both forms; only the lanes server (`--lanes`) splits.
 5. **Measure it under agent traffic:** `python3 models/demos/blackhole/qwen38_flash_next/tools/bench_agents.py
    --url http://127.0.0.1:8000 --levels 6 --turns 6` runs six agents for six turns each, every turn the whole
    conversation with a tool defined. Pause any other client first: its six agents take all six lanes.
