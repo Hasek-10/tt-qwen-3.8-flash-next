@@ -8,14 +8,19 @@ translation. Every number below was measured on one QuietBox 2 unless the row sa
 
 ## Headline numbers
 
+Measured on 2026-12-15 on the 256K server as it runs in service (`--mtp 4 --prefill-slab 2048 --snapshot-cache-gb 64`,
+`QWEN38_HOISTED_MASK_BYTES_MAX=256M`), 36 requests, all of them successful, and within 1 % of the 2026-12-07 run
+except where noted. Older rows give their own dates.
+
 | Metric | Value | Setting | Measured |
 |---|---|---|---|
-| Prefill, 256K server | **0.57 ms per prompt token** (about 1,750 tok/s); a 250K-token prompt in 143 s | `--prefill-slab 2048`, `QWEN38_HOISTED_MASK_BYTES_MAX=256M` | 2026-12-01 |
-| Prefill speedup from the mask hoist | about 14 % | same, against the 64 MiB default cap | 2026-12-01 |
-| Time to first token, cold | 108 s at 186K tokens, 142 s at 242K; 116 s for a 202K prompt sent through an exchange | 256K single stream | 2026-12-01 to 12-04 |
-| Time to first token, resumed conversation | **5.2 to 6.4 s at 190K to 199K tokens** (was 111 to 115 s); 2.1 to 6.4 s across nine resumed turns of 28K to 199K | `--snapshot-cache-gb 64` | 2026-12-01 |
-| Snapshot restore alone | 0.18 to 0.79 s from host RAM; about 5 ms from the device copy | same | 2026-12-01 |
-| Decode, 256K server | **about 49 tok/s** per stream, the same at 2K and 128K context | `--mtp 4` | 2026-12-01 |
+| Prefill, 256K server | **0.578 ms per prompt token** (about 1,730 tok/s) from 32K to 250K tokens | 256K single stream | 2026-12-15 |
+| Time to first token, cold | 1.77 s at 2K, 2.75 s at 4K, 19.1 s at 33K, 75.8 s at 131K, 144.7 s at 250K, **155.7 s at 261,945 tokens** (the context limit) | same | 2026-12-15 |
+| Time to first token, next turn of the same conversation | **0.75 s** for +30 tokens and 2.2 to 2.5 s for +2,048, at 32K and 128K (a fresh first turn takes 19 s and 78 s) | same | 2026-12-15 |
+| Time to first token, resumed from the snapshot cache | **5.2 to 6.5 s at 186K to 199K tokens** against 107 s cold; 3.0 to 4.7 s at 56K to 66K; 2.0 to 3.5 s at 26K to 31K | `--snapshot-cache-gb 64` | 2026-12-15 |
+| Snapshot restore alone | 0.15 to 0.93 s from host RAM (26K to 199K tokens); about 5 ms from the device copy; saving a snapshot 0.1 to 0.7 s | same | 2026-12-15 |
+| Decode, 256K server | **48.3 tok/s at 2K and 49.9 tok/s at 128K** context, temperature 0, 256 tokens | `--mtp 4` | 2026-12-15 |
+| MTP acceptance | **2.94 tokens per pass** over 333 passes (essays and tool calls); 2.59 to 2.66 on essay text; each draft accepted 71 to 75 % of the time; 3.05 tokens per pass since the server started | `--mtp 4` | 2026-12-15 |
 | Decode in agent runs | about 66 tok/s (Hermes agent traffic) | `--mtp 4` | 2026-12 |
 | Decode, single stream, code prompt | 111.6 tok/s (4.49 tokens per pass, 40.2 ms per pass) | 64K, `--mtp 4` | 2026-10-13 |
 | Decode with host drafting, edit task | 276.2 tok/s (14.14 tokens per pass) | `--mtp 15`, `draft_source: hybrid` (branch `perf/flash-next-qb2-v2`) | 2026-10-13 |
@@ -24,11 +29,18 @@ translation. Every number below was measured on one QuietBox 2 unless the row sa
 | Warm start to READY | **23.5 s** (was 158.3 s); 38.7 s from a cold page cache; 61.4 s with the startup acceptance | 64K lanes unit | 2026-11-29 |
 | Front-end restart | 2 s | two-process server (`--device-socket`) | 2026-11-29 |
 | Exactness | every resumed reply matched a fresh prefill in its tokens and top-5 logprobs, 20 of 20 turns | snapshot cache | 2026-12-01 |
+| Prefill speedup from the mask hoist | about 14 % | `QWEN38_HOISTED_MASK_BYTES_MAX=256M`, against the 64 MiB default cap | 2026-12-01 |
 
-**MTP acceptance.** Not yet logged separately on the QuietBox 2. On the upstream 4x p150 line (32K, `--mtp 4`,
-greedy, SPEED-Bench, 672 prompts, 2026-09-30) the mean acceptance length is 3.25 tokens per pass, a third of all
-passes accept all four drafts, and the per-draft conditional acceptance is 0.766 / 0.751 / 0.754 / 0.770
-(`models/demos/blackhole/qwen38_flash_next/docs/NUMERICS.md`).
+**MTP acceptance in detail.** Every response reports it in its `qwen38.mtp` field (a histogram of accepted drafts
+and a per-pass list), and `/health` keeps the running total, so no extra logging is needed. On 2026-12-15 the
+per-draft conditional acceptance (the chance a draft is accepted, given the drafts before it were) was
+0.73 / 0.60 / 0.63 / 0.56 at 2K and 0.71 / 0.71 / 0.58 / 0.54 at 128K on essay text, at temperature 0 with thinking
+off. Sampled requests (temperature 0.6 with logprobs) decode one token at a time. For comparison, the upstream 4x p150
+line measured 3.25 tokens per pass on SPEED-Bench (32K, greedy, 672 prompts, 2026-09-30;
+`models/demos/blackhole/qwen38_flash_next/docs/NUMERICS.md`).
+
+**Cache size.** A 262K-token prompt plus 128K-token conversations overflows the 64 GiB snapshot cache, and the
+least-recently-used states are evicted. Size `--snapshot-cache-gb` for the conversations you want kept.
 
 ## Hardware and software
 
@@ -113,7 +125,7 @@ The older branches (`perf/lanes-upstream-oct15`, `perf/flash-next-qb2-v2` and th
 ## Known limits
 
 - One request at a time at 256K. Two 256K lanes need opt-in settings not on this branch and give up the snapshot cache.
-- Cold prompts cost the full prefill: a first turn at 190K tokens still takes about 110 s.
+- Cold prompts cost the full prefill: a first turn at 190K tokens still takes about 107 s.
 - The lanes are greedy only; sampling fields are refused there.
 - The server has no authentication. Keep it on loopback or a private network.
 - The model's own [README](models/demos/blackhole/qwen38_flash_next/README.md) was written on 4x p150 hosts; its
