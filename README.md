@@ -1,8 +1,133 @@
-> [!NOTE]
-> **This fork serves Qwen3.8-Flash-Next to six agents at once from one Tenstorrent QuietBox 2.** It is
-> [sjettTT/tt-qwen-3.8-flash-next](https://github.com/sjettTT/tt-qwen-3.8-flash-next) with prompt and
-> conversation reuse on the batched decode lanes. What changed, the benchmarks and how to run it:
-> [models/demos/blackhole/qwen38_flash_next/docs/QUIETBOX2.md](models/demos/blackhole/qwen38_flash_next/docs/QUIETBOX2.md).
+# Qwen3.8-Flash-Next on one Tenstorrent QuietBox 2
+
+A 256K-context, OpenAI-compatible server for Qwen3.8-Flash-Next on one Tenstorrent QuietBox 2 (four Blackhole dies),
+plus a six-lane 64K configuration for multi-agent serving. This branch, `quietbox2`, carries all of the QuietBox 2
+work in one line: batched lanes with prompt and conversation reuse, a 23.5 s warm start, a host-RAM snapshot cache
+that resumes a 190K-token conversation in about 5 s, a faster 256K prefill, and fixes for tt-metal under IOMMU
+translation. Every number below was measured on one QuietBox 2 unless the row says otherwise, with its date.
+
+## Headline numbers
+
+| Metric | Value | Setting | Measured |
+|---|---|---|---|
+| Prefill, 256K server | **0.57 ms per prompt token** (about 1,750 tok/s); a 250K-token prompt in 143 s | `--prefill-slab 2048`, `QWEN38_HOISTED_MASK_BYTES_MAX=256M` | 2026-12-01 |
+| Prefill speedup from the mask hoist | about 14 % | same, against the 64 MiB default cap | 2026-12-01 |
+| Time to first token, cold | 108 s at 186K tokens, 142 s at 242K; 116 s for a 202K prompt sent through an exchange | 256K single stream | 2026-12-01 to 12-04 |
+| Time to first token, resumed conversation | **5.2 to 6.4 s at 190K to 199K tokens** (was 111 to 115 s); 2.1 to 6.4 s across nine resumed turns of 28K to 199K | `--snapshot-cache-gb 64` | 2026-12-01 |
+| Snapshot restore alone | 0.18 to 0.79 s from host RAM; about 5 ms from the device copy | same | 2026-12-01 |
+| Decode, 256K server | **about 49 tok/s** per stream, the same at 2K and 128K context | `--mtp 4` | 2026-12-01 |
+| Decode in agent runs | about 66 tok/s (Hermes agent traffic) | `--mtp 4` | 2026-12 |
+| Decode, single stream, code prompt | 111.6 tok/s (4.49 tokens per pass, 40.2 ms per pass) | 64K, `--mtp 4` | 2026-10-13 |
+| Decode with host drafting, edit task | 276.2 tok/s (14.14 tokens per pass) | `--mtp 15`, `draft_source: hybrid` (branch `perf/flash-next-qb2-v2`) | 2026-10-13 |
+| Six lanes, real agent traffic | 35.9 tok/s median per request with all six decoding (68,071 requests) | 64K, `--lanes 6 --mtp 4` | 2026-10-20 to 10-29 |
+| Six lanes, burst | 226 tok/s aggregate, 43 to 75 per request | 64K, `--lanes 6 --mtp 4` | 2026-10-13 |
+| Warm start to READY | **23.5 s** (was 158.3 s); 38.7 s from a cold page cache; 61.4 s with the startup acceptance | 64K lanes unit | 2026-11-29 |
+| Front-end restart | 2 s | two-process server (`--device-socket`) | 2026-11-29 |
+| Exactness | every resumed reply matched a fresh prefill in its tokens and top-5 logprobs, 20 of 20 turns | snapshot cache | 2026-12-01 |
+
+**MTP acceptance.** Not yet logged separately on the QuietBox 2. On the upstream 4x p150 line (32K, `--mtp 4`,
+greedy, SPEED-Bench, 672 prompts, 2026-09-30) the mean acceptance length is 3.25 tokens per pass, a third of all
+passes accept all four drafts, and the per-draft conditional acceptance is 0.766 / 0.751 / 0.754 / 0.770
+(`models/demos/blackhole/qwen38_flash_next/docs/NUMERICS.md`).
+
+## Hardware and software
+
+| Item | Value |
+|---|---|
+| System | Tenstorrent QuietBox 2: two p300c cards, four Blackhole dies, a 1x4 line mesh (`--profile qb2`) |
+| PCIe | each die links at Gen4 x4 |
+| Host memory | 249 GB; the n-gram table (104 GB) stays in the page cache beside the 64 GiB snapshot budget |
+| Firmware / driver | firmware 19.17.1, tt-kmd 2.12.0 on all four dies |
+| Model | Qwen3.8-Flash-Next, BF4 experts (64.6 GiB cache), BF8 dense weights; checkpoint about 360 GB |
+| Context | 262,144 tokens allocated on the 256K server (prompt plus `max_tokens` must fit); 65,536 per lane on the six-lane server |
+
+## The two server configurations
+
+### 256K single stream with the snapshot cache (for one agent with long, growing conversations)
+
+```bash
+QWEN38_HOISTED_MASK_BYTES_MAX=256M \
+models/demos/blackhole/qwen38_flash_next/tools/run_qwen38_chat_server.sh \
+    --profile qb2 --host 127.0.0.1 --port 8000 --allocated-context 262144 \
+    --mtp 4 --prefill-slab 2048 --snapshot-cache-gb 64 \
+    --checkpoint /data/Qwen3.8-Flash-Next --cache-root /data/qwen38-cache
+```
+
+| Setting | Why |
+|---|---|
+| `--allocated-context 262144` | the full 256K window, one request at a time; two 256K lanes do not fit beside the slab by default |
+| `--mtp 4` | four drafted tokens per pass, exact acceptance |
+| `--prefill-slab 2048` | long prompts prefill in 2,048-row slabs; the snapshot cache saves states on these boundaries |
+| `--snapshot-cache-gb 64` | keeps many conversations' states in host RAM (0.99 GB per state plus 52 KB per prompt token; about four 200K conversations) |
+| `--snapshot-cache-reserve-gb GB` (optional) | fills and pins the host pools at start; set `TT_METAL_PINNED_MEMORY_CACHE_LIMIT_BYTES` above it under IOMMU translation |
+| `QWEN38_HOISTED_MASK_BYTES_MAX=256M` | hoists the QSA block masks once per slab instead of in each of the 12 QSA layers (about 14 % faster prefill at 256K) |
+| request field `"snapshot_cache": false` | forces a fresh, unsplit prefill |
+
+Not cached: image prompts, teacher-forced requests and prompts shorter than one slab.
+
+### 64K, six lanes (for many agents at once)
+
+```bash
+models/demos/blackhole/qwen38_flash_next/tools/run_qwen38_chat_server.sh \
+    --profile qb2 --host 127.0.0.1 --port 8000 --allocated-context 65536 \
+    --mtp 4 --lanes 6 --prefill-slab 2048 --lanes-prefix-reuse --lanes-conversations 20 \
+    --checkpoint /data/Qwen3.8-Flash-Next --cache-root /data/qwen38-cache
+```
+
+Add `--device-socket PATH` and serve HTTP with `tools/run_qwen38_chat_frontend.sh` to restart the front end in 2 s
+without touching the chips. The lanes are greedy only.
+
+### Settings that apply to both
+
+| Setting | Effect |
+|---|---|
+| `--acceptance --require-json-96` | replays the CPU greedy records before READY (adds 38 s); run once after any change to code, tt-metal, firmware or caches |
+| `GLIBC_TUNABLES` (set by the launcher) | larger malloc caches, about 1.3 s off a warm start; `QWEN38_MALLOC_TUNABLES=0` turns it off |
+| `QWEN38_VERIFY_MODE=full`, `QWEN38_VERIFY_TRUST_HOURS` | cache verification: by default an unchanged artifact hashed in the last 24 h is trusted |
+| `TT_PARALLEL_LOAD`, `TT_PARALLEL_LOAD_WORKERS` | parallel, overlapped weight loading (on by default) |
+| `QWEN38_LAUNCHER_RESET_RETRY=1` | resets and retries at once after a skipped board reset fails |
+| `tools/reset_if_needed.py` as `ExecStartPre` | resets the boards (43 s) only when the last run did not stop cleanly |
+| `LimitMEMLOCK=infinity` | required in the systemd unit, because tt-metal pins host memory |
+
+The full systemd unit, startup options and known issues are in
+[docs/QUIETBOX2.md](models/demos/blackhole/qwen38_flash_next/docs/QUIETBOX2.md); the snapshot cache in
+[docs/SERVER.md](models/demos/blackhole/qwen38_flash_next/docs/SERVER.md#the-snapshot-cache---snapshot-cache-gb-opt-in-the-single-stream);
+prefill in [docs/PREFILL.md](models/demos/blackhole/qwen38_flash_next/docs/PREFILL.md).
+
+## What this branch adds to upstream
+
+| Area | Change | First commit |
+|---|---|---|
+| Multi-agent serving | `--lanes` reaches the server; shared-prefix reuse; per-conversation checkpoints | `94f71eec69`, `cd9f47955d`, `eaff88b62f` |
+| Upstream prefill | 14 cherry-picked upstream commits of 2026-10-10 to 10-15 (slab forms, 8192 B fabric packets) | `9d1b7068df` |
+| Startup | parallel weight loading; background verification; content-keyed caches; reset only after an unclean stop; acceptance opt-in | `5435cef58b` to `ee4ffdabaa` |
+| Two-process server | device daemon on a Unix socket plus an HTTP front end | `d4cbb35c4c` |
+| 256K prefill | mask-hoist cap override | `4f824efac4` |
+| Snapshot cache | multi-snapshot host cache with exact resumes; reserved and pinned pools | `0736ddce65`, `364323ad86` |
+| tt-metal fixes | `MAP_SHARED` tensor files (port of tenstorrent/tt-metal#57982); no read-only pin of private file mappings (port of #64033); pinned memory released before close | `2808e110e0`, `a077afa290`, `e7644d4402` |
+| Tools | warm-start timing scripts (fish), warm-up profile, `bench_agents.py` | `396b76d251`, `039e1655ad`, `7fe34afb39` |
+
+The older branches (`perf/lanes-upstream-oct15`, `perf/flash-next-qb2-v2` and the rest) stay for history;
+[docs/QUIETBOX2.md](models/demos/blackhole/qwen38_flash_next/docs/QUIETBOX2.md#branches) lists them.
+
+## Known limits
+
+- One request at a time at 256K. Two 256K lanes need opt-in settings not on this branch and give up the snapshot cache.
+- Cold prompts cost the full prefill: a first turn at 190K tokens still takes about 110 s.
+- The lanes are greedy only; sampling fields are refused there.
+- The server has no authentication. Keep it on loopback or a private network.
+- The model's own [README](models/demos/blackhole/qwen38_flash_next/README.md) was written on 4x p150 hosts; its
+  numbers are not QuietBox 2 numbers.
+
+## Credits and license
+
+Built on [sjettTT/tt-qwen-3.8-flash-next](https://github.com/sjettTT/tt-qwen-3.8-flash-next) (GitHub fork parent:
+[msollanych-tt/tt-qwen-3.8-flash-next](https://github.com/msollanych-tt/tt-qwen-3.8-flash-next)), itself a fork of
+[tenstorrent/tt-metal](https://github.com/tenstorrent/tt-metal). Apache-2.0, as upstream ([LICENSE](LICENSE)).
+
+---
+
+*The upstream tt-metal README follows.*
 
 [![tt-metal CI](https://github.com/tenstorrent/tt-metal/actions/workflows/sanity-tests.yaml/badge.svg)](https://github.com/tenstorrent/tt-metal/actions/workflows/sanity-tests.yaml)
 [![Ask DeepWiki](https://deepwiki.com/badge.svg)](https://deepwiki.com/tenstorrent/tt-metal)
