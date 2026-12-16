@@ -1,7 +1,7 @@
 # Qwen3.8-Flash-Next on Blackhole
 
 A TTNN port of Qwen3.8-Flash-Next (48 hybrid layers: gated delta-net attention, sparse attention with an indexer,
-a 256-expert MoE routed from a BF4 corpus; one multi-token-prediction layer) served from one 1x4 mesh of Blackhole
+a 512-expert MoE (10 routed per token, 128 per die) with BF4 experts; one multi-token-prediction layer) served from one 1x4 mesh of Blackhole
 chips: an OpenAI-compatible chat server with chunked prefill, contexts to 262,144 tokens, greedy or sampled decode,
 thinking and tool calls in the Qwen chat template.
 
@@ -63,8 +63,9 @@ candidate row (27.4 ms per token on both model cards; the host sampler's law, ga
 - Disk under `--cache-root`: 69 GB for the BF4 expert cache (built once, shared by every context, kept across runtime
   rebuilds), about 23 GB for the 32k context and 10 GB for each other allocated context (the converted non-expert
   weights and the model I/O cache), about 1.3 GB of JIT kernel cache (`docs/SERVER.md`, disk and memory).
-- Host memory: 64 GB is comfortable (the first start converts one MoE layer at a time, about 10 GB of host tensors in
-  flight).  The optional CPU reference (`tools/run_full_cpu_oracle.py`) needs 170-240 GB and is not a user step.
+- Host memory: about 256 GB. The 104 GB n-gram table stays resident in the page cache while the server runs, the
+  256K server process holds up to 68 GiB beside it (64 GiB of that is the snapshot cache), and the OS needs the rest;
+  the QuietBox 2 has 249 GB. The first start's conversion alone needs only about 10 GB of host tensors in flight.  The optional CPU reference (`tools/run_full_cpu_oracle.py`) needs 170-240 GB and is not a user step.
 - Build tooling: what tt-metal's `install_dependencies.sh` installs (clang-20 or gcc-12, cmake, ninja, python 3.10, `uv`).
 
 ## 2. Build

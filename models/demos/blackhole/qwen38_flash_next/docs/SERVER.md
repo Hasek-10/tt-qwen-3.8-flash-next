@@ -523,7 +523,8 @@ served (no CORS headers); a body needs `Content-Length`.
 | 32k context caches | about 23 GB | the converted non-expert weights and the model I/O cache |
 | each other allocated context | about 10 GB | the 64k caches measured 9.8 GB on the QuietBox |
 | JIT kernel cache | about 1.3 GB | fills during the warm pass, two to four minutes cold |
-| host memory, first start | about 10 GB in flight | one MoE layer at a time; 64 GB is comfortable |
+| host memory, first start | about 10 GB in flight | one MoE layer at a time |
+| host memory, serving | about 256 GB | the 104 GB n-gram table resident in the page cache, plus the server process (68 GiB RSS at 256K with a full 64 GiB snapshot cache) and the OS; measured on the QuietBox 2 (249 GB) 2026-12-15 |
 | host memory, CPU reference (`tools/run_full_cpu_oracle.py`) | 170-240 GB | not a user step |
 | device DRAM free per bank after the captures, 32k | 1,603,483,392 bytes | QuietBox 2026-09-25 with the compact expert layout (largest contiguous 1,602,833,984); 1,531,678,912 with `--mtp 4` (71.8 MB less), 1,569,890,816 with the 128-row chunks (33.6 MB less: the served default since 2026-09-29, every chunked-prefill server carries it); with `--mtp` the MTP admission takes the 33.6 MB off the free bytes and adds the MTP layer's 128-row chunk extension, 25,600 bytes per bank (measured by the first `--mtp --long-chunks` open); 474,261,568 / 375,594,496 / 439,384,896 before it (2026-09-06) |
 | device DRAM free per bank, 64k | 419,440,704 bytes | QuietBox 2026-09-06, before the compact expert layout (which frees a further 1,146,621,952 bytes per bank at 32k) |
