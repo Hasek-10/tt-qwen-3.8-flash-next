@@ -22,7 +22,7 @@ translation. Every number below was measured on one QuietBox 2 unless the row sa
 
 Measured on 2026-12-15 on the 256K server as it runs in service (`--mtp 4 --prefill-slab 2048 --snapshot-cache-gb 64`,
 `QWEN38_HOISTED_MASK_BYTES_MAX=256M`), 36 requests, all of them successful, and within 1 % of the 2026-12-07 run
-except where noted. Older rows give their own dates.
+except where noted. Other rows give their own dates.
 
 | Metric | Value | Setting | Measured |
 |---|---|---|---|
@@ -32,7 +32,8 @@ except where noted. Older rows give their own dates.
 | Time to first token, resumed from the snapshot cache | **5.2 to 6.5 s at 186K to 199K tokens** against 107 s cold; 3.0 to 4.7 s at 56K to 66K; 2.0 to 3.5 s at 26K to 31K | `--snapshot-cache-gb 64` | 2026-12-15 |
 | Snapshot restore alone | 0.15 to 0.93 s from host RAM (26K to 199K tokens); about 5 ms from the device copy; saving a snapshot 0.1 to 0.7 s | same | 2026-12-15 |
 | Decode, 256K server | **48.3 tok/s at 2K and 49.9 tok/s at 128K** context, temperature 0, 256 tokens | `--mtp 4` | 2026-12-15 |
-| MTP acceptance | **2.94 tokens per pass** over 333 passes (essays and tool calls); 2.59 to 2.66 on essay text; each draft accepted 71 to 75 % of the time; 3.05 tokens per pass since the server started | `--mtp 4` | 2026-12-15 |
+| MTP acceptance, code | **4.18 tokens per pass** greedy, 4.06 sampled, **3.74 with thinking on** (SPEED-Bench coding, 205 requests); about 3.41 at MTP 3 with InferenceX's sampling, against their interim 3.24 | `--mtp 4` | 2026-12-16 |
+| MTP acceptance, essay text | 2.59 to 2.66 tokens per pass (greedy, thinking off); 3.05 averaged over all traffic since the server started | `--mtp 4` | 2026-12-15 |
 | Decode in agent runs | about 66 tok/s (Hermes agent traffic) | `--mtp 4` | 2026-12 |
 | Decode, single stream, code prompt | 111.6 tok/s (4.49 tokens per pass, 40.2 ms per pass) | 64K, `--mtp 4` | 2026-10-13 |
 | Decode with host drafting, edit task | 276.2 tok/s (14.14 tokens per pass) | `--mtp 15`, `draft_source: hybrid` (branch `perf/flash-next-qb2-v2`) | 2026-10-13 |
@@ -43,13 +44,29 @@ except where noted. Older rows give their own dates.
 | Exactness | every resumed reply matched a fresh prefill in its tokens and top-5 logprobs, 20 of 20 turns | snapshot cache | 2026-12-01 |
 | Prefill speedup from the mask hoist | about 14 % | `QWEN38_HOISTED_MASK_BYTES_MAX=256M`, against the 64 MiB default cap | 2026-12-01 |
 
-**MTP acceptance in detail.** Every response reports it in its `qwen38.mtp` field (a histogram of accepted drafts
-and a per-pass list), and `/health` keeps the running total, so no extra logging is needed. On 2026-12-15 the
-per-draft conditional acceptance (the chance a draft is accepted, given the drafts before it were) was
-0.73 / 0.60 / 0.63 / 0.56 at 2K and 0.71 / 0.71 / 0.58 / 0.54 at 128K on essay text, at temperature 0 with thinking
-off. Sampled requests also use MTP (2.30 to 2.54 tokens per pass at temperature 1.0, [below](#speed-by-protocol)); the headline run's sampled requests, at temperature 0.6 with logprobs, decoded one token at a time. For comparison, the upstream 4x p150
-line measured 3.25 tokens per pass on SPEED-Bench (32K, greedy, 672 prompts, 2026-09-30;
-`models/demos/blackhole/qwen38_flash_next/docs/NUMERICS.md`).
+**MTP acceptance in detail.** Acceptance depends on the text far more than on the settings: code is easy for the
+drafter and prose is hard. On 2026-12-16 we ran the 70 SPEED-Bench coding prompts that have real text (qualitative
+split, category coding; 61 HumanEvalPack, 9 Spec-Bench; the 10 competitive-programming rows that SPEED-Bench fetches
+at prepare time were not run, and they are harder, so read these as slightly high) against the live 256K server, one
+request at a time, snapshot cache off, 4,096 output tokens:
+
+| Setting | Tokens per pass at k = 4 | Estimated at k = 3 | Decode tok/s, mean per request |
+|---|---|---|---|
+| Thinking off, greedy (79 requests) | **4.18** | 3.50 | 85.0 |
+| Thinking off, T 0.7, top-p 0.8, top-k 20, presence 1.5 (79) | 4.06 | 3.41 | 78.0 |
+| Thinking on, T 1.0, top-p 0.95, top-k 20 (47) | 3.74 | 3.20 | 71.0 |
+
+The k = 3 column is derived from the same k = 4 passes (1 + mean of min(accepted, 3)); the server runs only at k = 4.
+Per-depth conditional acceptance is flat, 0.91 at every depth greedy and about 0.85 thinking on, and 68 % of greedy
+code passes accept all four drafts. InferenceX's published numbers for this model (vLLM MTP on the FP8 checkpoint,
+B300, same prompts and sampling) are 3.24 at MTP 3 with thinking off (an interim value), and 2.32 at MTP 3 and 2.47 at
+MTP 4 with thinking on. On essay text the 2026-12-15 run measured 2.59 to 2.66 tokens per pass, with per-draft
+acceptance 0.73 / 0.60 / 0.63 / 0.56 at 2K and 0.71 / 0.71 / 0.58 / 0.54 at 128K (greedy, thinking off).
+
+Every response reports acceptance in its `qwen38.mtp` field (a histogram of accepted drafts and a per-pass list), and
+`/health` keeps the running total, so no extra logging is needed. Requests sent with logprobs decode one token at a
+time. Upstream's 4x p150 line measured 3.25 tokens per pass on SPEED-Bench across all categories (32K, greedy,
+672 prompts, 2026-09-30; `models/demos/blackhole/qwen38_flash_next/docs/NUMERICS.md`).
 
 **Cache size.** A 262K-token prompt plus 128K-token conversations overflows the 64 GiB snapshot cache, and the
 least-recently-used states are evicted. Size `--snapshot-cache-gb` for the conversations you want kept.
