@@ -1,0 +1,383 @@
+--- boxcopy/oneshot.py	2026-12-17 23:13:36.259555123 -0600
++++ persistent/oneshot.py	2026-12-17 20:19:41.512486977 -0600
+@@ -88,23 +88,43 @@
+     return h
+ 
+ 
++class TailWeights(fl.Weights):
++    """A layer's own (MLP) gated-residual pair, then the NEXT layer's attention pair: what a launch with a tail read streams."""
++
++    def __init__(self, layer: int):
++        super().__init__(layer, 1)
++        self.gr.append(fl.Weights(layer + 1, 2).gr[0])
++
++
++def tail_plan():
++    """``layer.fixed_plan(2)`` with its second pair moved behind the step: phases 0, 1 the first pair, 2 RTR, 3 SHG, 4 the shared
++    down, 5 and 6 the tail read's GRD and GRU; each streamer's units in the order it consumes them."""
++
++    order = {0: 0, 1: 1, 2: 5, 3: 6, 4: 2, 5: 3, 6: 4}
++    return [sorted(((order[q], u, offs, par) for q, u, offs, par in units), key=lambda e: e[0]) for units in fl.fixed_plan(2)]
++
++
+ class OneShot:
+-    def __init__(self, mesh, layers: list[int], opts: dict | None = None):
++    def __init__(self, mesh, layers: list[int], opts: dict | None = None, tail=()):
++        """``tail``: the layers whose launch also runs the next layer's attention GR read (it needs that layer's weights)."""
++
+         self.mesh = mesh
+         self.opts = {"f_depth": 1, "w_depth": 3, "f_depth_w": 1, "fidelity": "HiFi4", **(opts or {})}
+         self.geo = bench.geometry(mesh, fl.R)
+-        self.plan = fl.fixed_plan(1)
+-        self.t, self.info = {}, None
++        self.plans = {False: fl.fixed_plan(1), True: tail_plan()}
++        self.t, self.infos = {}, {}
+         t0 = time.time()
+         for layer in layers:
+-            w = fl.Weights(layer, 1)
+-            fixed, self.info, T = fl.fixed_banks(w, self.plan)
++            has_tail = layer in tail
++            w = TailWeights(layer) if has_tail else fl.Weights(layer, 1)
++            fixed, self.infos[has_tail], T = fl.fixed_banks(w, self.plans[has_tail])
+             gam = np.stack([np.concatenate([fl.slab(g) for g in w.gamma(c)], 1) for c in range(fl.RING)])[:, None]
+             experts = torch.zeros((fl.RING, 1, 32, fl.S * fl.SHARE * 32), dtype=torch.bfloat16) if bench.MOCK else fl.expert_banks(w)
+             self.t[layer] = {
+                 "f": fl.per_chip(mesh, torch.from_numpy(fixed), ttnn.bfloat16, fl.bank_config(T)),
+                 "gamma": fl.per_chip(mesh, torch.from_numpy(gam.copy()), ttnn.float32, ttnn.DRAM_MEMORY_CONFIG),
+-                "w": fl.per_chip(mesh, experts, ttnn.bfloat4_b, fl.bank_config(fl.R * fl.SHARE * (1 if bench.MOCK else fl.EXPERTS)))}
++                "w": fl.per_chip(mesh, experts, ttnn.bfloat4_b, fl.bank_config(fl.R * fl.SHARE * (1 if bench.MOCK else fl.EXPERTS))),
++                "tail": has_tail}
+             del experts
+             print(f"one-shot weights, layer {layer}: on the mesh at {time.time() - t0:.0f} s", flush=True)
+         self.load_s = time.time() - t0
+@@ -113,6 +133,7 @@
+         self.sems = [ttnn.create_global_semaphore(mesh, bench.crs([self.geo.ctrl]), 0) for _ in range(2)]
+         self.hub, self.act = self.hub_t.buffer_address(), self.act_t.buffer_address()
+         self.residual = upload_sharded(mesh, torch.zeros((1, 4, 1, 2560)))  # the one residual tensor every launch rewrites
++        self.block = upload_sharded(mesh, torch.zeros((1, 1, 1, 2560)))  # the attention input a tail read writes
+         self.check = False
+         self.launches = 0
+         if not bench.MOCK:
+@@ -128,6 +149,8 @@
+     # ---- the program
+     def program(self, layer: int, attn, inj, rin, rout):
+         geo, o, t = self.geo, self.opts, self.t[layer]
++        tail = t["tail"]
++        plan, info = self.plans[tail], self.infos[tail]
+         merge = o.get("merge", True)
+         st, hub = (merged if merge else bench.crs)(geo.streamers), bench.crs([geo.ctrl])
+         full = ttnn.CoreRangeSet([ttnn.CoreRange(ttnn.CoreCoord(0, 0), ttnn.CoreCoord(geo.grid[0] - 1, geo.grid[1] - 1))])
+@@ -139,57 +162,64 @@
+             # sizes of one buffer index inside a merged row gave the 21 cores with an extra unit the smaller ring: their
+             # last unit (the shared down) then read tiles that had wrapped (found 2026-12-18 on layers 0, 2 and 6).  A
+             # launch runs one step from the ring's start, so a ring longer than the step's share never wraps.
+-            cbs.append(fp.cb_descriptor(fl.F_CB, ttnn.bfloat16, 2048, max(n for _, n in self.info), st))
+-        for total in () if merge else sorted({n for _, n in self.info}):
+-            group = bench.crs([c for c, (_, n) in zip(geo.streamers, self.info) if n == total])
++            cbs.append(fp.cb_descriptor(fl.F_CB, ttnn.bfloat16, 2048, max(n for _, n in info), st))
++        for total in () if merge else sorted({n for _, n in info}):
++            group = bench.crs([c for c, (_, n) in zip(geo.streamers, info) if n == total])
+             cbs.append(fp.cb_descriptor(fl.F_CB, ttnn.bfloat16, 2048, total, group))
+         cbs += [fp.cb_descriptor(fl.W_CB, ttnn.bfloat4_b, bfp.BFP4_TILE_BYTES, fl.N_SEL * fl.SHARE, st),
+                 fl.tiny_cb(fl.ACT_CB, ttnn.bfloat16, 64, 4, st), fl.tiny_cb(fl.OUT_CB, ttnn.float32, 128, 8, st)]
+         payload = int(ttnn.get_tt_fabric_max_payload_size_bytes()) // 64 * 64
+         names = {**HUB, **fl.ACT, **fl.SIZES, "MAX_PAYLOAD": payload, "PAIRS": 1, "LAYERS": 1, "STAMP_WORDS": fl.STAMP_WORDS, "GAMMA_ADDRS": "0",
+                  "ONESHOT": 1, **{k: v[0] for k, v in fl.HUB_CBS.items()}}
+-        defines = [(k, str(v)) for k, v in names.items()] + ([("CHECK_STEPS", "1")] if self.check else [])
+-        raising = lambda phase: len({j for j in range(fl.S) for (q, *_r) in self.plan[j] if q == phase})
++        defines = [(k, str(v)) for k, v in names.items()] + ([("CHECK_STEPS", "1")] if self.check else []) + ([("TAIL_READ", "1")] if tail else [])
++        raising = lambda phase: len({j for j in range(fl.S) for (q, *_r) in plan[j] if q == phase})
+         counts = [raising(0), raising(1), raising(2), fl.S, fl.S]
++        if tail and (raising(5), raising(6)) != (counts[0], counts[1]):
++            raise RuntimeError("the tail read shares the pair's DONE counters, so the same number of cores must raise them")
+         a = {k: v // 64 for k, v in fl.ACT.items()}
+         experts = 1 if bench.MOCK else fl.EXPERTS
+         lines = gr_fold.line(self.mesh)
+         out = ttnn.MeshProgramDescriptor()
+         for rank, (coordinate, node) in enumerate(lines.ranks()):
+-            region = {"X120": HUB["X12_OFF"] + rank * fl.SIZES["X12_STRIDE"], "X3": HUB["X3_OFF"] + rank * fl.SIZES["X3_STRIDE"],
++            region = {"X120": HUB["X12_OFF"] + rank * fl.SIZES["X12_STRIDE"], "X121": HUB["X12_OFF"] + (8 + rank) * fl.SIZES["X12_STRIDE"],
++                      "X3": HUB["X3_OFF"] + rank * fl.SIZES["X3_STRIDE"],
+                       "X4": HUB["X4_OFF"] + rank * fl.SIZES["X4_STRIDE"], "Z": HUB["Z_OFF"], "GU": HUB["GU_OFF"]}
+             reader_rt, compute_rt, writer_rt = [], [], []
+             for j, core in enumerate(geo.streamers):
+                 c = ttnn.CoreCoord(*core)
+-                off, total = self.info[j]
++                off, total = info[j]
+                 n, kc = divmod(j, 4)
+                 addrs = [t["f"].buffer_address() + off * 2048, t["w"].buffer_address() + (j % fl.R) * experts * fl.SHARE * bfp.BFP4_TILE_BYTES]
+                 reader_rt.append((c, [1, j // fl.R, 1, total, self.act + fl.ACT["ACT_IDS"], *addrs]))
+-                units = [[u for q, u, _, _ in self.plan[j] if q == p] for p in range(4)]
++                units = [[u for q, u, _, _ in plan[j] if q == p] for p in (0, 1, 2, 3) + ((5, 6) if tail else ())]
+                 compute_rt.append((c, [1, self.act, a["ACT_H"] + 20 * kc, *[len(u) for u in units], *[u.word for us in units for u in us]]))
+-                outs = []
+-                for p in range(3):
+-                    done = 3 if p == 2 else p % 2 + 1
+-                    ph = [(region[r_] + o_, par) for q, _, offs, par in self.plan[j] if q == p for r_, o_ in offs]
+-                    outs += [(o_, par | (done if i == len(ph) - 1 else 0)) for i, (o_, par) in enumerate(ph)]
++
++                def phase_outs(p, done):
++                    ph = [(region[r_] + o_, par) for q, _, offs, par in plan[j] if q == p for r_, o_ in offs]
++                    return [(o_, par | (done if i == len(ph) - 1 else 0)) for i, (o_, par) in enumerate(ph)]
++
++                outs = phase_outs(0, 1) + phase_outs(1, 2) + phase_outs(2, 3)
+                 outs += [(region["GU"] + fl.gu_offset(kc, n, 10), 0)]
+                 outs += [(region["GU"] + fl.gu_offset(kc, n, e), 4 if e == fl.N_SEL - 1 else 0) for e in range(fl.N_SEL)]
+                 x4 = 4 * fl.SIZES["X4_STRIDE"]
+                 outs += [(region["X4"] + 2 * j * 128, x4), (region["X4"] + (2 * j + 1) * 128, x4 | 5)]
++                if tail:
++                    outs += phase_outs(5, 1) + phase_outs(6, 2)
+                 writer_rt.append((c, [1, *geo.ctrl_noc, self.hub, len(outs), *[v for e in outs for v in e]]))
+             kernels = [
+                 fp.reader_kernel(f"{fl.KDIR}/fl_reader.cpp", st, [fl.F_CB, fl.W_CB, fl.ACT["ACT_GO"] - fl.ACT["ACT_IDS"], 10, o["f_depth"], o["w_depth"], o["f_depth_w"], 7, 5], reader_rt),
+                 fp.compute_kernel(f"{fl.KDIR}/fl_compute.cpp", st, [fl.F_CB, fl.W_CB, fl.ACT_CB, fl.OUT_CB, fl.ACT["ACT_GO"], a["ACT_HP"], 1], compute_rt,
+-                                  fidelity=getattr(ttnn.MathFidelity, o["fidelity"]), fp32_dest=True),
++                                  [("TAIL", "2")] if tail else [], fidelity=getattr(ttnn.MathFidelity, o["fidelity"]), fp32_dest=True),
+                 fp.writer_kernel(f"{fl.KDIR}/fl_writer.cpp", st, [fl.OUT_CB, 0], writer_rt),
+-                fp.compute_kernel(f"{fl.KDIR}/fl_hub_compute.cpp", hub, [], [(ttnn.CoreCoord(*geo.ctrl), [1, self.hub, rank])], defines,
++                fp.compute_kernel(f"{fl.KDIR}/fl_hub_compute.cpp", hub, [], [(ttnn.CoreCoord(*geo.ctrl), [1, self.hub, rank, int(tail)])], defines,
+                                   fidelity=ttnn.MathFidelity.HiFi4, fp32_dest=True, dst_full_sync=True, unpack_to_dest_fp32=[fl.HUB_CBS[k][0] for k in fl.UNPACK_TO_DEST]),
+             ]
+             rects = []
+             for x0, y0, x1, y1, dests, loop in geo.rects:
+                 rects += [*fp.multicast_corners(x0, y0, x1, y1, noc=fp.WRITER_NOC), dests, loop]
+             rt = [1, rank, self.hub, self.act, *[int(ttnn.get_global_semaphore_address(s)) for s in self.sems], 0, *counts, len(geo.rects), *rects,
+-                  t["gamma"].buffer_address(), attn.buffer_address(), inj.buffer_address(), 0 if rin is None else rin.buffer_address(), rout.buffer_address()]
++                  t["gamma"].buffer_address(), attn.buffer_address(), 0 if inj is None else inj.buffer_address(), 0 if rin is None else rin.buffer_address(),
++                  rout.buffer_address(), *([self.block.buffer_address()] if tail else [])]
+             core, ct = ttnn.CoreCoord(*geo.ctrl), fp.accessor_args(t["gamma"])
+ 
+             def hub_dm(fwd, bwd):
+@@ -208,7 +238,8 @@
+ 
+         t = self.t[layer]
+         prog = self.program(layer, attention_hidden, injection, rin, self.residual)
+-        ttnn.generic_op([t["f"], t["gamma"], t["w"], self.hub_t, self.act_t, attention_hidden, injection, self.residual if rin is None else rin, self.residual], prog)
++        ttnn.generic_op([t["f"], t["gamma"], t["w"], self.hub_t, self.act_t, attention_hidden, self.residual if injection is None else injection,
++                         self.residual if rin is None else rin, self.block, self.residual], prog)
+         self.launches += 1
+         return self.residual
+ 
+@@ -226,14 +257,25 @@
+         def route(attention_hidden, attention_gr_state, *, observe, return_routing, observe_moe):
+             kept = attention_gr_state.residual is one.residual  # the hub wrote it: its copy in L1 is the same values
+             one.launch(layer_index, attention_hidden, attention_gr_state.injection, None if kept else attention_gr_state.residual)
+-            used = (attention_hidden, attention_gr_state.injection, *(() if kept else (attention_gr_state.residual,)))
+-            _deallocate_unique(*(t for t in used if id(t) not in keep))
++            used = (attention_hidden, *(() if attention_gr_state.injection is None else (attention_gr_state.injection,)),
++                    *(() if kept else (attention_gr_state.residual,)))
++            never = keep | {id(one.residual), id(one.block)}
++            _deallocate_unique(*(t for t in used if id(t) not in never))
+             result = ttnn.clone(one.residual, memory_config=ttnn.DRAM_MEMORY_CONFIG) if clone_out else one.residual
+             return result, types.SimpleNamespace(routing=None, hidden_sharded=None)
+ 
+         layer._route_through_gr_and_moe = route
+         return original
+ 
++    def install_read(self, layer):
++        """The layer AFTER a tail layer: its attention GR read is already done.  ``attention_gr.read`` hands back the block
++        tensor the launch before wrote; the injection stayed in the hubs' L1.  -> the original read."""
++
++        original = layer.attention_gr.read
++        one = self
++        layer.attention_gr.read = lambda residual: (one.block, types.SimpleNamespace(residual=one.residual, injection=None))
++        return original
++
+     # ---- L1 access (untraced runs only)
+     def poke(self, dev, off, data: bytes):
+         for i in range(0, len(data), 4096):
+--- boxcopy/kernels/fl_compute.cpp	2026-12-17 23:13:36.268555244 -0600
++++ persistent/kernels/fl_compute.cpp	2026-12-17 20:18:55.695993468 -0600
+@@ -30,6 +30,10 @@
+ constexpr uint32_t HP = get_compile_time_arg_val(5);
+ constexpr uint32_t PAIRS = get_compile_time_arg_val(6);
+ constexpr uint32_t FIXED = 2 * PAIRS + 2, PH = 2 * PAIRS + 5;
++#ifndef TAIL
++#define TAIL 0  // fixed phases after the step's own (a one-shot launch's read for the next layer): GO PH s + PH + 1 + k, their
++                // unit counts after the fixed phases' counts and their words after the fixed phases' words; odd ones are gates
++#endif
+ constexpr uint32_t N_SEL = 10, OUT2 = 2, K2 = 5;
+ 
+ FORCE_INLINE void wait_go(uint32_t addr, uint32_t value) {
+@@ -88,7 +92,7 @@
+     matmul_block_init(ACT_CB, F_CB, 0, 1, 1, 1);
+     UNPACK((get_local_cb_interface(ACT_CB).fifo_rd_ptr = act >> 4));
+     for (uint32_t s = 0; s < n_steps; ++s) {
+-        uint32_t arg = 3 + FIXED;
++        uint32_t arg = 3 + FIXED + TAIL;
+         for (uint32_t p = 0; p < FIXED; ++p) {
+             const uint32_t n = get_arg_val<uint32_t>(3 + p);
+             if (n == 0) {
+@@ -132,5 +136,22 @@
+         }
+         emit(OUT2);
+         cb_pop_front(F_CB, OUT2 * K2);
++#if TAIL
++        for (uint32_t k = 0; k < TAIL; ++k) {
++            const uint32_t n = get_arg_val<uint32_t>(3 + FIXED + k);
++            if (n == 0) {
++                continue;
++            }
++            wait_go(go, PH * s + PH + 1 + k);
++            for (uint32_t u = 0; u < n; ++u) {
++                const uint32_t word = get_arg_val<uint32_t>(arg++);
++                if (k & 1) {
++                    unit<true>(F_CB, word & 0xFFFF, (word >> 16) & 0xFF, word >> 24);
++                } else {
++                    unit<false>(F_CB, word & 0xFFFF, (word >> 16) & 0xFF, word >> 24);
++                }
++            }
++        }
++#endif
+     }
+ }
+--- boxcopy/kernels/fl_hub_dm.cpp	2026-12-17 23:13:36.277555364 -0600
++++ persistent/kernels/fl_hub_dm.cpp	2026-12-17 20:18:55.696151293 -0600
+@@ -26,6 +26,11 @@
+ // and 32 at 512.  A read from DRAM lands only where the destination has the source's low six address bits (measured:
+ // a piece read to an address 32 past a 64-byte boundary never arrived), so the second pieces go to a staging area and
+ // BRISC copies them.  Nothing a launch counts with survives it: BRISC zeroes the counters and GO before it returns.
++// An injection address of 0 means the launch before left the injection in L1.
++//
++// TAIL_READ (with ONESHOT): a sixth address, the next layer's attention input [1,1,1,640].  After the residual is written
++// the hub runs the NEXT layer's attention GR read on it (the streamers' two tail phases, a fourth exchange in the second
++// X12 region), writes the block input to that tensor and keeps the injection in L1 for the next launch.
+ #include "pd_common.h"
+ #include "fl_rank.h"
+ #include "../../ttnn/fused/gr_fold/kernels/transport_phase.h"
+@@ -43,7 +48,11 @@
+     {X12_OFF + 8 * X12_STRIDE, X12_STRIDE, X12_BYTES},
+ #endif
+     {X3_OFF, X3_STRIDE, X3_BYTES},
+-    {X4_OFF, X4_STRIDE, X4_BYTES}};
++    {X4_OFF, X4_STRIDE, X4_BYTES},
++#if defined(TAIL_READ) && PAIRS == 1
++    {X12_OFF + 8 * X12_STRIDE, X12_STRIDE, X12_BYTES},  // the tail read's, after the step's three
++#endif
++};
+ 
+ constexpr uint32_t packets(uint32_t bytes) { return (bytes + MAX_PAYLOAD - 1) / MAX_PAYLOAD; }
+ 
+@@ -128,7 +137,9 @@
+     const uint32_t base = get_arg_val<uint32_t>(2);
+     const uint32_t sems[2] = {get_arg_val<uint32_t>(4), get_arg_val<uint32_t>(5)};
+     const uint32_t nc_flag = base + 8;
+-#ifdef ONESHOT
++#if defined(ONESHOT) && defined(TAIL_READ)
++    constexpr uint32_t ONESHOT_ARGS = 6;
++#elif defined(ONESHOT)
+     constexpr uint32_t ONESHOT_ARGS = 5;
+ #else
+     constexpr uint32_t ONESHOT_ARGS = 0;
+@@ -155,7 +166,12 @@
+     constexpr auto gamma_args = TensorAccessorArgs<0>();
+     auto fetch_gamma = [&](uint32_t l) {
+         const auto gamma = TensorAccessor(gamma_args, gamma_addrs[l], 4096);  // (1 + w_b) / 4, streamed from DRAM every step like the other fixed weights
+-        for (uint32_t b = 0; b < 4 * PAIRS; ++b) {
++#ifdef TAIL_READ
++        constexpr uint32_t gamma_pages = 4 * PAIRS + 4;  // the next layer's attention pair after this layer's
++#else
++        constexpr uint32_t gamma_pages = 4 * PAIRS;
++#endif
++        for (uint32_t b = 0; b < gamma_pages; ++b) {
+             noc_async_read_page(b, gamma, base + GAMMA_OFF + b * 4096);
+         }
+     };
+@@ -180,7 +196,9 @@
+         noc_async_read(attn_t.get_noc_addr(t, 0), base + ATTN_OFF + 64 * t, 32);
+         noc_async_read(attn_t.get_noc_addr(t, 512), base + STAGE_OFF + 64 * t, 32);
+     }
+-    noc_async_read(inj_t.get_noc_addr(0, 0), base + INJB_OFF, 32);
++    if (get_arg_val<uint32_t>(xa + 2)) {
++        noc_async_read(inj_t.get_noc_addr(0, 0), base + INJB_OFF, 32);
++    }
+     if (get_arg_val<uint32_t>(xa + 3)) {
+         for (uint32_t t = 0; t < 80; ++t) {  // branch b's tiles are 20 b .. 20 b + 19
+             const uint32_t to = base + XIN_OFF + (t / 20) * 2048 + 64 * (t % 20);
+@@ -218,7 +236,7 @@
+                 }
+             }
+         }
+-        for (uint32_t b = 0; b < 4; ++b) {  // BF16 is the top half of FP32
++        for (uint32_t b = 0; b < 4 && get_arg_val<uint32_t>(xa + 2); ++b) {  // BF16 is the top half of FP32
+             pd_store(base + INJA_OFF + 4 * b, static_cast<uint32_t>(reinterpret_cast<volatile uint16_t*>(base + INJB_OFF)[b]) << 16);
+         }
+ #endif
+@@ -372,6 +390,47 @@
+             }
+         }
+         noc_async_write_barrier();
++#ifdef TAIL_READ
++        if (get_arg_val<uint32_t>(xa + 5)) {  // the next layer's attention GR read, on the residual just written
++            const auto blk_t = TensorAccessor(gamma_args, get_arg_val<uint32_t>(xa + 5), 2048);
++            const uint32_t x12 = base + X[PAIRS + 2].off;
++            token();
++            cb_wait_front(CB_U, 4);
++            mc(get_read_ptr(CB_U), act + ACT_U, 8192);
++            mc_go(scratch, go_addr, g0 + PH + 1);
++            cb_wait_front(CB_SS, 4);
++            invalidate_l1_cache();
++            for (uint32_t b = 0; b < 4; ++b) {
++                pd_store(x12 + rank * X12_STRIDE + X12_SS + 4 * b, pd_load(get_read_ptr(CB_SS) + b * 4096));
++            }
++            cb_pop_front(CB_SS, 4);
++            pd_wait_ge(done[0], cores[0] * 2);
++            exchange(PAIRS + 2, s);
++            token();
++            mark();  // tail X12
++            cb_wait_front(CB_LR, 1);
++            mc(get_read_ptr(CB_LR), act + ACT_LR, 640);
++            mc_go(scratch, go_addr, g0 + PH + 2);
++            cb_pop_front(CB_LR, 1);
++            pd_wait_ge(done[1], cores[1] * 2);
++            token();
++            cb_wait_front(CB_BLK, 1);
++            cb_pop_front(CB_U, 4);
++            for (uint32_t t = 0; t < 20; ++t) {
++                noc_async_write(get_read_ptr(CB_BLK) + 64 * t, blk_t.get_noc_addr(t, 0), 32);
++                noc_async_write(get_read_ptr(CB_BLK) + 64 * t + 32, blk_t.get_noc_addr(t, 512), 32);
++            }
++            cb_wait_front(CB_INJ, 1);
++            invalidate_l1_cache();
++            for (uint32_t b = 0; b < 4; ++b) {  // FP32 already: the next launch's write takes them as they are
++                pd_store(base + INJA_OFF + 4 * b, pd_load(get_read_ptr(CB_INJ) + 4 * (320 + b)));
++            }
++            noc_async_write_barrier();
++            cb_pop_front(CB_BLK, 1);
++            cb_pop_front(CB_INJ, 1);
++            mark();  // tail block_in out
++        }
++#endif
+ #endif
+         cb_pop_front(CB_XO, 4);
+         pd_store(base + 4, s + 1);
+@@ -385,8 +444,13 @@
+     pd_store(sems[0], 0);
+     pd_store(sems[1], 0);
+ #else
+-    for (uint32_t x = 0; x < NX * n_steps; ++x) {
+-        const uint32_t kind = x % NX, s = x / NX;
++#if defined(ONESHOT) && defined(TAIL_READ)
++    const uint32_t nx = NX + (get_arg_val<uint32_t>(13 + 6 * get_arg_val<uint32_t>(12) + 5) ? 1 : 0);
++#else
++    constexpr uint32_t nx = NX;
++#endif
++    for (uint32_t x = 0; x < nx * n_steps; ++x) {
++        const uint32_t kind = x % nx, s = x / nx;
+         if (kind == PAIRS + 1) {  // between X3 and X4: this RISC's range of the logits
+             pd_wait_ge(base + 32, s + 1);
+             invalidate_l1_cache();
+--- boxcopy/kernels/fl_hub_compute.cpp	2026-12-17 23:13:36.282555431 -0600
++++ persistent/kernels/fl_hub_compute.cpp	2026-12-17 20:18:55.696199416 -0600
+@@ -408,5 +408,11 @@
+ #if PAIRS == 2 || defined(ONESHOT)
+         cb_pop_front(CB_XM, 4);
+ #endif
++#ifdef TAIL_READ
++        if (get_arg_val<uint32_t>(3)) {  // the next layer's attention pair reads the residual just written (BRISC says when)
++            await();
++            gr_read(xo_base, base + GAMMA_OFF + 16384, base + X12_OFF + 8 * X12_STRIDE);
++        }
++#endif
+     }
+ }

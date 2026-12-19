@@ -1,0 +1,60 @@
+diff --git a/models/demos/blackhole/qwen38_flash_next/persistent/b1/unified_kernels/block_common.hpp b/models/demos/blackhole/qwen38_flash_next/persistent/b1/unified_kernels/block_common.hpp
+index 030d8ef68d..8caf909938 100644
+--- a/models/demos/blackhole/qwen38_flash_next/persistent/b1/unified_kernels/block_common.hpp
++++ b/models/demos/blackhole/qwen38_flash_next/persistent/b1/unified_kernels/block_common.hpp
+@@ -26,12 +26,53 @@
+ 
+ namespace pd_blocks {
+ 
+-// A block's runtime arguments: argument i of the block is argument base + i of this RISC.
++// A block's runtime arguments: argument i of the block is argument base + i of this RISC.  With ``page`` (stage 3's layer table,
++// persistent/layer_table.py) they come from an L1 copy of this core's section of a layer's table page instead: argument i is
++// word 1 + base + i of the section (word 0 is the section's count).  Args{base} keeps today's meaning, so no block changes; a
++// block that runs a layer a step takes an Args{0, LayerPages::slot(l)} for each layer, after LayerPages::wait(r, l) (data-movement
++// RISCs).  A compute RISC's section is not read this way: its reader pushes it as a one-page circular buffer (STAGE3.md).
+ struct Args {
+     uint32_t base;
+-    FORCE_INLINE uint32_t operator[](uint32_t i) const { return get_arg_val<uint32_t>(base + i); }
++    uint32_t page = 0;  // 0: the runtime-argument area; else the L1 address of the section's copy
++    FORCE_INLINE uint32_t operator[](uint32_t i) const {
++        if (page != 0) {
++            return reinterpret_cast<volatile uint32_t*>(page)[1 + base + i];
++        }
++        return get_arg_val<uint32_t>(base + i);
++    }
+ };
+ 
++#if defined(COMPILE_FOR_NCRISC) || defined(COMPILE_FOR_BRISC)
++// Stage 3's layer table on a core: two L1 slots of SLOT_BYTES (a multiple of 64) at `slots`, which hold this core's section of
++// layer l's page in slot l mod 2, and a word area at `flags` (16-byte aligned, zeroed before the first layer): words 0 and 4
++// hold l + 1 once layer l's copy has landed in slot l mod 2; word 8 + 4 r holds l + 1 once reader r has started layer l.  One
++// RISC (the core's reader, NCRISC) fetches layer l + 1 while layer l runs; the READERS other RISCs wait for the copy, and
++// release the slot of layer l - 1 by starting layer l.  `section` is the NoC address of this core's section in layer l's page
++// (the table is one DRAM page a layer: the page's address plus the section's offset, the same for every layer).
++template <uint32_t SLOT_BYTES, uint32_t READERS>
++struct LayerPages {
++    uint32_t slots, flags;
++    FORCE_INLINE uint32_t slot(uint32_t layer) const { return slots + (layer & 1) * SLOT_BYTES; }
++    // the fetcher: layer l's copy overwrites layer l - 2's slot once every reader has started layer l - 1.  The NoC writes the
++    // slot behind the RISCs' data caches, so each RISC invalidates its cache once the copy has landed, before it reads the slot.
++    FORCE_INLINE void fetch(uint64_t section, uint32_t layer, uint32_t bytes) const {
++        for (uint32_t r = 0; r < READERS; ++r) {
++            pd_wait_ge(flags + 32 + r * 16, layer);
++        }
++        noc_async_read(section, slot(layer), bytes);
++        noc_async_read_barrier();
++        invalidate_l1_cache();
++        pd_store(flags + (layer & 1) * 16, layer + 1);
++    }
++    // a reader: wait for layer l's copy, and mark layer l started (its slot for l - 1 is no longer read)
++    FORCE_INLINE void wait(uint32_t r, uint32_t layer) const {
++        pd_wait_ge(flags + (layer & 1) * 16, layer + 1);
++        invalidate_l1_cache();
++        pd_store(flags + 32 + r * 16, layer + 1);
++    }
++};
++#endif
++
+ #if defined(COMPILE_FOR_NCRISC) || defined(COMPILE_FOR_BRISC)
+ // A wrapping ring of CHUNKS equal chunks on a circular buffer, for a reader that addresses its own landing slots (several
+ // reads in flight).  The block starts wherever the buffer's write pointer is, so blocks that run one after another in a

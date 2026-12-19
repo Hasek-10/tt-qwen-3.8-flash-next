@@ -1,0 +1,27 @@
+#!/usr/bin/env fish
+# nodev: run a command with NO Tenstorrent device access and NO network.
+# Private mount namespace: empty tmpfs over /dev/tenstorrent and both hugepage mounts,
+# private network namespace (loopback only), then drop back to the calling user.
+# Refuses to run the command if /dev/tenstorrent/0 is still visible inside.
+if test (count $argv) -eq 0
+    echo "usage: nodev CMD [ARGS...]" >&2
+    exit 2
+end
+set -lx NODEV_PATH $PATH
+set -lx NODEV_UID (id -u)
+set -lx NODEV_GID (id -g)
+set -lx NODEV_CWD $PWD
+set -lx NODEV_PYTHONPATH "$PYTHONPATH"
+exec sudo -n -E unshare --mount --net --propagation private -- /bin/sh -c '
+set -e
+mount -t tmpfs -o size=4k,mode=755 nodev /dev/tenstorrent
+mount -t tmpfs -o size=4k,mode=755 nodev /dev/hugepages-1G
+mount -t tmpfs -o size=4k,mode=755 nodev /dev/hugepages
+ip link set lo up 2>/dev/null || true
+if [ -e /dev/tenstorrent/0 ] || ls /dev/tenstorrent | grep -q .; then echo "nodev: device still visible, refusing" >&2; exit 97; fi
+export PATH="$NODEV_PATH"
+if [ -n "$NODEV_PYTHONPATH" ]; then export PYTHONPATH="$NODEV_PYTHONPATH"; fi
+unset TT_VISIBLE_DEVICES
+cd "$NODEV_CWD"
+exec setpriv --reuid="$NODEV_UID" --regid="$NODEV_GID" --init-groups -- "$@"
+' nodev $argv

@@ -1,0 +1,153 @@
+diff --git a/models/demos/blackhole/qwen38_flash_next/persistent/b1/fused_ops/gdn_route/kernels/gdn_route_head_kernel.cpp b/models/demos/blackhole/qwen38_flash_next/persistent/b1/fused_ops/gdn_route/kernels/gdn_route_head_kernel.cpp
+index 9873b3bb8f..6c90cf1208 100644
+--- a/models/demos/blackhole/qwen38_flash_next/persistent/b1/fused_ops/gdn_route/kernels/gdn_route_head_kernel.cpp
++++ b/models/demos/blackhole/qwen38_flash_next/persistent/b1/fused_ops/gdn_route/kernels/gdn_route_head_kernel.cpp
+@@ -15,21 +15,36 @@
+ // RT args: the GdnHead block's, from 0 (gdn_step's, in its order), one block a step.  Named CT args: gdn_cb0, steps,
+ // head_stride (all RISCs), gdn_sem0, reads_signal, reads_sem, proj_sem, hub_x, hub_y (NCRISC), and on BRISC handoff_sem, hub_x,
+ // hub_y.  Positional CT args: gdn_step's (NCRISC: its reader's, BRISC: its writer's), the same for every step.
++//
++// With the define GDN_ROWS = R (the MTP verify rows), the block is GdnRowsHead (gdn_rows_head.hpp, generated from production's
++// gdn_rows_scan kernels): rows 0..R-1 of the projection tile as R sequential tokens, every prefix state written.  Its RT and
++// positional CT args are gdn_rows_scan's (TRISC too: rows, vbt); BRISC's column-block exchange semaphore is gdn_sem0.
++#if defined(GDN_ROWS)
++#include "../../../unified_kernels/gdn_rows_head.hpp"
++#else
+ #include "../../../unified_kernels/gdn_head.hpp"
++#endif
+ #include "../../../unified_kernels/handoff.hpp"
+ 
+ namespace blk = pd_blocks;
+ #define CTA(name) get_named_compile_time_arg_val(name)
++#if defined(GDN_ROWS)
++using HeadBlock = blk::GdnRowsHead;
++#define GDN_WRITER_SEM "gdn_sem0"
++#else
++using HeadBlock = blk::GdnHead;
++#define GDN_WRITER_SEM "gdn_gsem"
++#endif
+ 
+ void kernel_main() {
+ #if defined(COMPILE_FOR_NCRISC)
+-    using CT = blk::GdnHead::ReaderCTArgs<CTA("gdn_cb0"), CTA("gdn_sem0")>;
++    using CT = HeadBlock::ReaderCTArgs<CTA("gdn_cb0"), CTA("gdn_sem0")>;
+ #elif defined(COMPILE_FOR_BRISC)
+-    using CT = blk::GdnHead::WriterCTArgs<CTA("gdn_cb0"), CTA("gdn_gsem")>;
++    using CT = HeadBlock::WriterCTArgs<CTA("gdn_cb0"), CTA(GDN_WRITER_SEM)>;
+ #elif defined(COMPILE_FOR_TRISC)
+-    using CT = blk::GdnHead::ComputeCTArgs<CTA("gdn_cb0")>;
++    using CT = HeadBlock::ComputeCTArgs<CTA("gdn_cb0")>;
+ #endif
+-    blk::GdnHead::Op<CT, true> head;
++    HeadBlock::Op<CT, true> head;
+     for (uint32_t s = 0; s < CTA("steps"); ++s) {
+ #if defined(COMPILE_FOR_NCRISC)
+         if (s > 0) {  // the layer before has written this layer's projection
+diff --git a/models/demos/blackhole/qwen38_flash_next/persistent/b1/fused_ops/gdn_route/op.py b/models/demos/blackhole/qwen38_flash_next/persistent/b1/fused_ops/gdn_route/op.py
+index c89e61418a..2c9d620e1b 100644
+--- a/models/demos/blackhole/qwen38_flash_next/persistent/b1/fused_ops/gdn_route/op.py
++++ b/models/demos/blackhole/qwen38_flash_next/persistent/b1/fused_ops/gdn_route/op.py
+@@ -38,7 +38,9 @@ def ids() -> types.SimpleNamespace:
+     """Semaphore ids, numbered as attention_route's so that both ops can later share one program: the route's 0..6, (7 and 8
+     are attention_route's), the handoff 9 on the route hub, the GDN heads' two from 10.  Buffers: the head cores hold no other
+     block, so the GdnHead block's 29 ids start at 0 there.  ``reads`` (12, the hub) and ``prefetch`` (13, the streamers): the
+-    ``reads`` hold.  ``proj`` (14, the head cores): with several steps, the hub's count of the projections written."""
++    ``reads`` hold.  ``proj`` (14, the head cores): with several steps, the hub's count of the projections written.  The MTP
++    verify rows' block (GdnRowsHead, ``gdn_route.gdn_rows_pieces``) takes 31 buffer ids from ``gdn_cb0`` (0..31 without 28) and
++    one semaphore, ``gdn_sem0`` (the column-block exchange); no new ids."""
+ 
+     sem = builder.Ids(16)
+     route_sems = sem.range("route.done", 7)
+@@ -98,8 +100,12 @@ def head_part(g, i, hub_noc, reads: bool = False) -> tuple[list, list, list]:
+             "trisc": {"gdn_cb0": i.gdn_cb0}}
+     for risc in head:
+         head[risc].update(steps=steps, head_stride=strides[risc])
++    positional = {"ncrisc": g.reader_ct, "brisc": g.writer_ct}
++    if getattr(g, "rows", 1) > 1:  # GdnRowsHead (GDN_ROWS): the exchange semaphore, and gdn_rows_scan's compute CT args
++        head["brisc"]["gdn_sem0"] = i.gdn_sem0
++        positional["trisc"] = g.compute_ct
+     kernels = builder.unified_kernel(HEAD_KERNEL, g.core_set, {"ncrisc": g.reader, "brisc": g.writer, "trisc": g.compute}, head,
+-                                     {"ncrisc": g.reader_ct, "brisc": g.writer_ct}, g.compute_config, g.defines)
++                                     positional, g.compute_config, g.defines)
+     sems = [fp.semaphore_descriptor(i.gdn_sem0 + k, g.core_set) for k in range(2)]
+     if getattr(g, "split", 1) > 1:  # the head split: the writer's gather count (GdnHead's CT::gsem)
+         sems.append(fp.semaphore_descriptor(i.gather, g.core_set))
+diff --git a/models/demos/blackhole/qwen38_flash_next/persistent/gdn_route.py b/models/demos/blackhole/qwen38_flash_next/persistent/gdn_route.py
+index da23921e13..1d006babd0 100644
+--- a/models/demos/blackhole/qwen38_flash_next/persistent/gdn_route.py
++++ b/models/demos/blackhole/qwen38_flash_next/persistent/gdn_route.py
+@@ -87,7 +87,7 @@ def gdn_pieces(projected, older, newest, taps, constants, norm, recurrent, out,
+ 
+     rows = fp.rows_of(projected)
+     if rows != 1:
+-        raise ValueError(f"gdn_route runs one row a step (got {rows})")
++        raise ValueError(f"gdn_pieces runs one row a step (got {rows}); the MTP verify rows are gdn_rows_pieces")
+     if fp.tile_width_of(projected) != gs.PROJECTION_WIDTH:
+         raise ValueError(f"gdn_step projection width must be {gs.PROJECTION_WIDTH}, got {projected.shape[-1]}")
+     if tuple(recurrent.shape) != (rows, gs.HEADS, gs.HEAD_DIM, gs.HEAD_DIM) or recurrent.dtype != gs.FP32:
+@@ -130,6 +130,65 @@ def gdn_pieces(projected, older, newest, taps, constants, norm, recurrent, out,
+                                  tensors=[projected, *older, *taps, constants, norm, recurrent, newest, out])
+ 
+ 
++def gdn_rows_pieces(projected, history, taps, constants, norm, recurrent, prefix, out, cores, i, *, split: int = 4, groups=None,
++                    noc=None) -> types.SimpleNamespace:
++    """gdn_rows_scan.run's program as the op's parts (the GdnRowsHead block, define GDN_ROWS): the MTP verify rows of one GDN
++    layer, R = ``prefix.shape[0]`` sequential rows of ``projected``, prefix slot a = the state after a + 1 rows, ``recurrent`` read
++    only (the commit is GdnCommit's).  ``split`` 1: value head h on ``cores[h]`` (a whole head an item, 4 state column tiles);
++    4: head h's column block vb on ``groups[h][vb]`` (``head_groups``), the four exchanging their o rows through L1 on semaphore
++    ``i.gdn_sem0`` (``noc`` the NoC map).  ``cores``: the items' cores in order.  The returned ``split`` stays 1, so head_part
++    adds no gather semaphore; ``rows_split`` is the column split."""
++
++    from models.demos.blackhole.qwen38_flash_next.ttnn.fused import gdn_rows_scan as grs
++
++    rows = int(prefix.shape[0])
++    if not 2 <= rows <= grs.MAX_ROWS:
++        raise ValueError(f"gdn_rows_pieces runs 2..{grs.MAX_ROWS} rows (got {rows}); one row is gdn_pieces")
++    if split not in (1, 4):
++        raise ValueError(f"gdn_rows_scan splits a head 1 or 4 ways, got {split}")
++    if fp.tile_width_of(projected) != gs.PROJECTION_WIDTH:
++        raise ValueError(f"gdn_step projection width must be {gs.PROJECTION_WIDTH}, got {projected.shape[-1]}")
++    if tuple(recurrent.shape) != (1, gs.HEADS, gs.HEAD_DIM, gs.HEAD_DIM) or recurrent.dtype != gs.FP32:
++        raise ValueError(f"the state must be [1, {gs.HEADS}, {gs.HEAD_DIM}, {gs.HEAD_DIM}] fp32, got {recurrent.shape} {recurrent.dtype}")
++    if tuple(prefix.shape) != (rows, gs.HEADS, gs.HEAD_DIM, gs.HEAD_DIM) or prefix.dtype != gs.FP32:
++        raise ValueError(f"the prefix states must be [rows, {gs.HEADS}, {gs.HEAD_DIM}, {gs.HEAD_DIM}] fp32, got {prefix.shape}")
++    if len(taps) != 4 or len(cores) != gs.HEADS * split:
++        raise ValueError(f"gdn_rows_pieces takes four taps and {gs.HEADS * split} head cores")
++    vbt = grs.HT // split
++    if split == 1:
++        placed = [((h, 0), tuple(cores[h])) for h in range(gs.HEADS)]
++    else:
++        if groups is None or noc is None or [tuple(c) for grp in groups for c in grp] != [tuple(c) for c in cores]:
++            raise ValueError("gdn_rows_pieces at split 4 takes the head groups (cores in their order) and the NoC map")
++        placed = [((h, vb), tuple(groups[h][vb])) for h in range(gs.HEADS) for vb in range(split)]
++    core_of = dict(placed)
++    reader_ct = [rows, vbt]
++    for tensor in (projected, history, *taps, constants, norm, recurrent):
++        reader_ct.extend(fp.accessor_args(tensor))
++    addrs = [projected.buffer_address(), history.buffer_address(), *(t.buffer_address() for t in taps), constants.buffer_address(),
++             norm.buffer_address(), recurrent.buffer_address()]
++    writer_ct = [rows, vbt, *fp.accessor_args(prefix), *fp.accessor_args(out)]
++    coords = [ttnn.CoreCoord(x, y) for _, (x, y) in placed]
++    reader = [(c, [*addrs, 1, h, vb]) for c, ((h, vb), _) in zip(coords, placed)]
++    writer = []
++    for c, ((h, vb), _) in zip(coords, placed):
++        peers = [v for other in range(split) if other != vb for v in noc[core_of[(h, other)]]] if split > 1 else []
++        writer.append((c, [prefix.buffer_address(), out.buffer_address(), 1, h, vb, *peers]))
++    compute = [(c, [1]) for c in coords]
++    core_set = builder.core_set([xy for _, xy in placed])
++    cb0 = i.gdn_cb0
++    cbs = [fp.cb_descriptor(cb0 + index, dtype, fp.TILE_BYTES[dtype], pages, core_set) for index, dtype, pages in grs.cb_table(rows, vbt)]
++    cbs.append(ttnn.CBDescriptor(  # the carried state (compute, SNEWC) and the prefix state to the writer (OUTS): one allocation
++        total_size=2 * grs.HT * vbt * fp.TILE_BYTES[gs.FP32], core_ranges=core_set,
++        format_descriptors=[ttnn.CBFormatDescriptor(buffer_index=cb0 + grs.CB_SNEWC, data_format=gs.FP32, page_size=fp.TILE_BYTES[gs.FP32]),
++                            ttnn.CBFormatDescriptor(buffer_index=cb0 + grs.CB_OUTS, data_format=gs.FP32, page_size=fp.TILE_BYTES[gs.FP32])]))
++    config = builder.compute_config(ttnn.MathFidelity.HiFi4, fp32_dest=True, unpack_fp32=[cb0 + c for c in grs.FP32_COPY_CBS])
++    return types.SimpleNamespace(cores=coords, core_set=core_set, reader=reader, writer=writer, compute=compute, reader_ct=reader_ct,
++                                 writer_ct=writer_ct, compute_ct=[rows, vbt], cbs=cbs, compute_config=config, cb0=cb0, sem0=i.gdn_sem0,
++                                 split=1, rows_split=split, rows=rows, defines=[("INP_FLOAT32", "1"), ("GDN_ROWS", str(rows))],
++                                 tensors=[projected, history, *taps, constants, norm, recurrent, prefix, out])
++
++
+ def run_pieces(parts) -> types.SimpleNamespace:
+     """Several layers' ``gdn_pieces`` as one block of steps: the same cores, buffers and compile-time args, each RISC's runtime
+     args one block a step (``strides``)."""

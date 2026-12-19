@@ -1,0 +1,91 @@
+--- a/models/demos/blackhole/qwen38_flash_next/tools/qwen38_chat_server.py	2026-12-18 20:02:29.218544355 -0600
++++ b/models/demos/blackhole/qwen38_flash_next/tools/qwen38_chat_server.py	2026-12-18 20:02:36.557040388 -0600
+@@ -160,6 +160,7 @@
+ # The stop signal waits this long for the request in flight to end at its next poll and release the device before
+ # the chain is released; the launchers' timeout --kill-after is 60 s.
+ DRAIN_SECONDS = 30.0
++MESH_CLOSE_UNCERTAIN_SECONDS = 30.0  # the close of a mesh whose device may be wedged (a hang): then the process exits anyway
+ ALLOWED_METHODS = "GET, HEAD, OPTIONS, POST"
+ # The template flags a client may send under chat_template_kwargs (the vLLM/SGLang convention the model card uses).
+ TEMPLATE_KWARGS = ("enable_thinking", "reasoning_effort", "preserve_thinking")
+@@ -1026,10 +1027,13 @@
+                     param="model",
+                 )
+         elif path == "/health":
++            # A device failure is final (the poisoned owner cannot serve; the process is ending): say so until it ends.
++            unhealthy = self.server.fatal is not None or session.poisoned
+             self._send_json(
+-                200,
++                503 if unhealthy else 200,
+                 {
+-                    "status": "stopping" if self.server.stopping else "ready",
++                    "status": "unhealthy" if unhealthy else ("stopping" if self.server.stopping else "ready"),
++                    "reason": None if self.server.fatal is None else f"{type(self.server.fatal).__name__}: {self.server.fatal}",
+                     "model": MODEL_ID,
+                     "busy": self.server.device_busy,
+                     "queue_depth": self.server.queue_depth,
+@@ -3126,6 +3130,7 @@
+             raise SystemExit(f"--host {args.host} --port {args.port}: cannot bind: {error}") from error
+     fabric_enabled = False
+     uncertain = False
++    mesh_close_wedged = False
+     cleanup_errors: list[str] = []
+     try:
+         mesh, report["topology"] = open_partition_b_mesh(
+@@ -3626,13 +3631,37 @@
+                     mesh.disable_and_clear_program_cache()
+                 except BaseException as error:  # noqa: BLE001
+                     cleanup_errors.append(f"program_cache_disable:{type(error).__name__}:{error}")
+-            try:
+-                marker("before-mesh-close")
+-                ttnn.close_mesh_device(mesh)
+-                report["mesh_closed"] = True
+-            except BaseException as error:  # noqa: BLE001
+-                cleanup_errors.append(f"mesh_close:{type(error).__name__}:{error}")
+-        if fabric_enabled:
++            marker("before-mesh-close")
++            if uncertain:
++                # A wedged device may never return from the close (a launch that never finishes keeps its cores busy):
++                # close on a daemon thread and give up after MESH_CLOSE_UNCERTAIN_SECONDS, so the process still ends,
++                # writes its records and the supervisor's restart (with reset_if_needed.py) happens.
++                closed: dict[str, Any] = {}
++
++                def close_mesh() -> None:
++                    try:
++                        ttnn.close_mesh_device(mesh)
++                        closed["ok"] = True
++                    except BaseException as error:  # noqa: BLE001
++                        closed["error"] = error
++
++                closer = threading.Thread(target=close_mesh, name="mesh-close", daemon=True)
++                closer.start()
++                closer.join(MESH_CLOSE_UNCERTAIN_SECONDS)
++                if closer.is_alive():
++                    mesh_close_wedged = True
++                    cleanup_errors.append(f"mesh_close:timeout after {MESH_CLOSE_UNCERTAIN_SECONDS} s")
++                elif "error" in closed:
++                    cleanup_errors.append(f"mesh_close:{type(closed['error']).__name__}:{closed['error']}")
++                else:
++                    report["mesh_closed"] = True
++            else:
++                try:
++                    ttnn.close_mesh_device(mesh)
++                    report["mesh_closed"] = True
++                except BaseException as error:  # noqa: BLE001
++                    cleanup_errors.append(f"mesh_close:{type(error).__name__}:{error}")
++        if fabric_enabled and not mesh_close_wedged:
+             try:
+                 ttnn.set_fabric_config(ttnn.FabricConfig.DISABLED)
+                 report["fabric_disabled"] = True
+@@ -3656,6 +3685,11 @@
+         )
+         write_result(evidence / "result.json", report)
+         _log("stopped", status=report["status"], cleanup_errors=cleanup_errors)
++        if mesh_close_wedged:
++            # the close thread still holds the device: interpreter teardown could block behind it
++            sys.stdout.flush()
++            sys.stderr.flush()
++            os._exit(1)
+     return 0 if report["status"] == "stopped" else 1
+ 
+ 
