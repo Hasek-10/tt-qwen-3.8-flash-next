@@ -100,6 +100,29 @@ CBS = (
     (27, FP32, 1),
 )
 CB_SNEW, CB_OUTS, CB_DEBUG = 24, 25, 28
+CB_OOWN, CB_OG = 29, 30  # the head split only: a core's own o tiles (compute -> writer), the head's gathered o tiles
+CB_QKVP = 31  # the packed conv only: its output tile (compute -> writer)
+PACKED_PAGES = {0: 1, 1: 3, 2: 4}  # the packed conv: the projection, slot and tap buffers hold one packed tile each
+NORMS_PAIRED_CBS = (12, 14)  # CB_SQ and CB_UNIT: both l2 norms' tiles with GDN_NORMS_PAIRED
+STATE_SIZED = (7, 20, 21)  # the state, the decayed state and its copy: 16 tiles at one core a head, 16 / X with the split
+SPLITS = (1, 2, 4)
+
+
+def split_cbs(split: int = 1, packed: bool = False, norms_paired: bool = False) -> list[tuple]:
+    """``CBS`` for the head split: the state-sized buffers hold this core's 16 / X tiles, and the gather's two buffers (CB_OOWN,
+    this core's 4 / X o tiles; CB_OG, the head's four) are added.  ``split_cbs(1)`` is ``CBS``.  ``packed``: the packed conv's
+    buffers (PACKED_PAGES, and CB_QKVP)."""
+
+    if split not in SPLITS:
+        raise ValueError(f"gdn_step splits a head over 1, 2 or 4 cores, not {split}")
+    cbs = list(CBS) if split == 1 else [(i, d, STATE_TILES // split if i in STATE_SIZED else n) for i, d, n in CBS]
+    if split > 1:
+        cbs += [(CB_OOWN, BF16, 4 // split), (CB_OG, BF16, 4)]
+    if packed:
+        cbs = [(i, d, PACKED_PAGES.get(i, n)) for i, d, n in cbs] + [(CB_QKVP, BF16, 1)]
+    if norms_paired:  # GDN_NORMS_PAIRED: the squares and the products of both norms at once (CB_SQ, CB_UNIT)
+        cbs = [(i, d, 2 * n if i in NORMS_PAIRED_CBS else n) for i, d, n in cbs]
+    return cbs
 # fp32 CBs consumed only by copy_tile (exact unpack to DST); matmul, reduce and broadcast operands stay Default
 FP32_COPY_CBS = (5, 7, 18, 19, 21, 22)
 
@@ -176,13 +199,27 @@ def _noc_rectangle(cores, noc) -> tuple[int, int, int, int]:
     return xs[0], ys[0], xs[-1], ys[-1]
 
 
-def placement(rows: int, mesh):
+def placement(rows: int, mesh, split: int = 1):
     """Per core: (core, [(lane, head, write_newest)], [receivers, x0, y0, x1, y1, sx, sy, role]) and the core
-    ranges.  Head groups (one item per core, the multicast form) when twelve rectangles of ``rows`` cores fit the
+    ranges.  With the head split (``split`` = X > 1, one row): twelve head groups of X cores, an item (0, head, write_newest,
+    part) a core, and a fourth entry per core, (the group's NoC rectangle, its cores' NoC coordinates) for the o gather.  Head groups (one item per core, the multicast form) when twelve rectangles of ``rows`` cores fit the
     grid's NoC map, else the linear split with several items per core and no multicast; the newest ring slot is
     written by lane 0's items either way."""
 
     grid = mesh.compute_with_storage_grid_size()
+    if split > 1:
+        if rows != 1:
+            raise ValueError("the head split runs one row")
+        noc = gr_read.noc_map(mesh)
+        xs = [noc[(x, 0)][0] for x in range(grid.x)]
+        ys = [noc[(0, y)][1] for y in range(grid.y)]
+
+        def accepts(x0, x1, y0, y1):
+            return xs[x0 : x1 + 1] == list(range(xs[x0], xs[x0] + x1 - x0 + 1)) and ys[y0 : y1 + 1] == list(
+                range(ys[y0], ys[y0] + y1 - y0 + 1)
+            )
+
+        return split_placement(head_groups(split, grid.x, grid.y, accepts), noc)
     if rows == 1:
         # twelve single cores in the linear order (today's placement), two kernel-group ranges, nothing multicast:
         # the single stream never runs the NoC probe
@@ -226,12 +263,218 @@ def placement(rows: int, mesh):
     return work, fp.core_rectangle(split, mesh)
 
 
-def run(projected, older, newest, taps, constants, norm, recurrent, out, *, debug=None):
+def split_placement(groups, noc):
+    """The head split's work for twelve head groups (lists of X logical cores; group h is value head h, its first core the
+    sender): per core (core, [(0, head, write_newest, part)], [X - 1, x0, y0, x1, y1, sx, sy, role], (rectangle, members)) and
+    the core ranges.  The sender writes the newest ring slot."""
+
+    work, ranges = [], []
+    for head, cores in enumerate(groups):
+        rect = _noc_rectangle(cores, noc)
+        sx, sy = noc[cores[0]]
+        xs, ys = [x for x, _ in cores], [y for _, y in cores]
+        ranges.append(ttnn.CoreRange(ttnn.CoreCoord(min(xs), min(ys)), ttnn.CoreCoord(max(xs), max(ys))))
+        members = [noc[c] for c in cores]
+        for part, (x, y) in enumerate(cores):
+            role = 0 if part == 0 else 1
+            work.append((ttnn.CoreCoord(x, y), [(0, head, 1 if role == 0 else 0, part)], [len(cores) - 1, *rect, sx, sy, role],
+                         (rect, members)))
+    return work, ttnn.CoreRangeSet(ranges)
+
+
+def split_args(split, items, gather):
+    """The writer's and the compute's runtime arguments after ``items`` for one core: with the split, the gather (this RISC's
+    multicast corners of the head's rectangle and its X cores' NoC x y) and the items as (lane, head, part); else (lane, head)."""
+
+    if split == 1:
+        return [v for lane, head, *_ in items for v in (lane, head)], []
+    rect, members = gather
+    corners = fp.multicast_corners(*rect, noc=fp.WRITER_NOC)
+    (lane, head, _, part), = items
+    return [*corners, *(v for m in members for v in m), lane, head, part], [part * (4 // split)]
+
+
+def row_ops_defines(row_ops: bool, row_sfpu: int) -> list[tuple[str, str]]:
+    """The compute's define for the row-only SFPU steps (with the row-only SiLU's iteration count): the norms' statistics, beta's
+    sigmoid, the sigmoid of z, the final product and the read-out's scale on rows 0 to 3 only (bitwise, NOTES 27)."""
+
+    if row_ops and not row_sfpu:
+        raise ValueError("the row-only SFPU steps take their iteration count from row_sfpu (2, 4 or 8)")
+    return [("GDN_ROW_OPS", "1")] if row_ops else []
+
+
+def packed_defines(packed: bool) -> list[tuple[str, str]]:
+    """The three kernels' define for the packed conv (one row): the conv inputs as eight tiles with tile t's row 0 at row 2t, the
+    conv and SiLU once on one tile, the result's rows copied back into the q/k/v tiles by the writer (bitwise, NOTES 27)."""
+
+    return [("GDN_PACKED", "1")] if packed else []
+
+
+def out_hub_defines(out_hub: bool) -> list[tuple[str, str]]:
+    """The writer's define for the gated rows straight into the route hub's X3 slot (gdn_route only: the writer then takes the
+    hub's NoC x, y and slot address as runtime args 2-4)."""
+
+    return [("GDN_OUT_HUB", "1")] if out_hub else []
+
+
+def norms_paired_defines(norms_paired: bool) -> list[tuple[str, str]]:
+    """The compute's define for the two l2 norms interleaved step by step (bitwise: every tile through the same operations in the
+    same order; CB_SQ and CB_UNIT doubled, split_cbs)."""
+
+    return [("GDN_NORMS_PAIRED", "1")] if norms_paired else []
+
+
+def rec_merged_defines(rec_merged: bool) -> list[tuple[str, str]]:
+    """The compute's define for the recurrence with fewer DST round trips (the same operations on every tile in the same order:
+    bitwise by construction; no debug taps)."""
+
+    return [("GDN_REC_MERGED", "1")] if rec_merged else []
+
+
+def norms_rne_defines(norms_rne: bool) -> list[tuple[str, str]]:
+    """The compute's define for the paired l2 norms with their bf16 roundings done in DST (bitwise if the packer rounds to nearest
+    even, which the block probe checks; needs the paired norms and the row-only steps)."""
+
+    if not norms_rne:
+        return []
+    # "trunc" (or QWEN38_GDN_NORMS_TRUNC=1 beside the switch): the same steps with the roundings toward zero (the fp32 value's top
+    # half) instead of to nearest even
+    trunc = norms_rne == "trunc" or os.environ.get("QWEN38_GDN_NORMS_TRUNC", "0") == "1"
+    half = norms_rne == "half" or os.environ.get("QWEN38_GDN_NORMS_HALF", "0") == "1"  # to nearest, a tie away from zero
+    return [("GDN_NORMS_RNE", "1")] + ([("GDN_NORMS_HALF", "1")] if half else [("GDN_NORMS_TRUNC", "1")] if trunc else [])
+
+
+# The head's early start: full.py's --fuse-gdn-early sets HEAD_EARLY; the standalone probes set QWEN38_GDN_EARLY (a comma list).
+HEAD_EARLY: tuple = ()
+EARLY = {
+    # name: (the define, the defines it needs)
+    "gate_rows": ("GDN_GATE_ROWS", ("GDN_ROW_OPS",)),  # compute: the decay gate on rows, then spread over its tile
+    "gates_early": ("GDN_GATES_EARLY", ("GDN_PACKED", "GDN_GATES_FIRST", "GDN_FAST_READS")),  # reader: the sender's gates from inside its issue loop
+    "state_late": ("GDN_STATE_LATE", ("GDN_PACKED",)),  # reader: a receiver's state reads after the conv's inputs
+    "norm_own": ("GDN_NORM_OWN", ()),  # compute: with the head split, the gated norm's last four steps on a core's own o tiles
+}
+READER_DEFINES = ("GDN_SPLIT", "GDN_PACKED", "GDN_PACKED_TAPS", "GDN_GATES_FIRST", "GDN_FAST_READS", "GDN_GATES_EARLY", "GDN_STATE_LATE")
+
+
+def early_defines(defines) -> list[tuple[str, str]]:
+    """The defines of the head's early start on top of ``defines`` (each bitwise by construction: the same operations on the
+    same values, fewer SFPU iterations or an earlier push; the block probe checks)."""
+
+    names = tuple(HEAD_EARLY) or tuple(n for n in os.environ.get("QWEN38_GDN_EARLY", "").split(",") if n)
+    have, out = {d[0] for d in defines}, []
+    for name in names:
+        if name not in EARLY:
+            raise ValueError(f"the head's early start has no part {name!r} (one of {sorted(EARLY)})")
+        define, needs = EARLY[name]
+        if name == "norm_own" and "GDN_SPLIT" not in have:
+            continue  # one core a head owns every tile: nothing to leave out
+        missing = [n for n in needs if n not in have]
+        if missing:
+            raise ValueError(f"the head's {name} needs {', '.join(missing)}")
+        out.append((define, "1"))
+    return out
+
+
+def with_early(defines) -> list[tuple[str, str]]:
+    return list(defines) + early_defines(defines)
+
+
+def fast_reads_defines(fast_reads: bool) -> list[tuple[str, str]]:
+    """The reader's define for the conv's packed reads issued statefully (with the packed conv; bitwise: the same bytes)."""
+
+    return [("GDN_FAST_READS", "1")] if fast_reads else []
+
+
+def fast_reads_check(tensors) -> None:
+    """GDN_FAST_READS addresses the older slots and the taps by the first slot's bank offsets: each must be a DRAM-interleaved bf16
+    tile tensor (page i in bank i mod the bank count, 2,048 B pages).  The projection is read through its own accessor."""
+
+    for t in tensors:
+        mc = t.memory_config()
+        if (mc.memory_layout != ttnn.TensorMemoryLayout.INTERLEAVED or mc.buffer_type != ttnn.BufferType.DRAM or t.dtype != ttnn.bfloat16
+                or t.layout != ttnn.TILE_LAYOUT):
+            raise ValueError("the fast reads need the older slots and the taps as DRAM-interleaved bf16 tiles")
+
+
+def gates_first_defines(gates_first: bool) -> list[tuple[str, str]]:
+    """The reader's and the compute's define for the gates first: the a/b and dt_bias / neg_exp_A tiles read first on every core and
+    the gates computed before the conv, in the wait for the conv's inputs (bitwise: the same tiles, the same operations)."""
+
+    return [("GDN_GATES_FIRST", "1")] if gates_first else []
+
+
+def packed_taps_defines(packed_taps: bool) -> list[tuple[str, str]]:
+    """The reader's define for the pre-packed taps (with the packed conv): CB_T read as four tiles of ``packed_taps``."""
+
+    return [("GDN_PACKED_TAPS", "1")] if packed_taps else []
+
+
+def qkv_tile_ids(head: int) -> list[int]:
+    """The reader's ``ids``: value head ``head``'s twelve q, k and v tile columns of the projection, the ring slots and the taps."""
+
+    qk = head // 3
+    return [qk * 4 + c for c in range(4)] + [16 + qk * 4 + c for c in range(4)] + [32 + head * 4 + c for c in range(4)]
+
+
+def pack_taps_rows(rows) -> torch.Tensor:
+    """One device's four tap rows (each 2,560 bf16 values) as the pre-packed taps: [32, 48 x 32] bf16, tile 4 * head + tap holding
+    in row 2t the tap's values of tile column ``qkv_tile_ids(head)[t]`` and zeros elsewhere (the reader's packed layout, NOTES 27)."""
+
+    if len(rows) != 4:
+        raise ValueError("four taps")
+    out = torch.zeros(fp.TILE, 4 * HEADS * fp.TILE, dtype=torch.bfloat16)
+    for head in range(HEADS):
+        for k, row in enumerate(rows):
+            row = row.reshape(-1)
+            col = (4 * head + k) * fp.TILE
+            for t, tile in enumerate(qkv_tile_ids(head)):
+                out[2 * t, col:col + fp.TILE] = row[tile * fp.TILE:(tile + 1) * fp.TILE]
+    return out
+
+
+_PACKED_TAPS: dict = {}
+
+
+def packed_taps_tensor(taps):
+    """The pre-packed taps of ``taps`` (4 x [1, 1, 1, 2560] bf16 a device) on their mesh, built once and kept with a reference to
+    the taps (so their ids stay theirs).  Build it outside a trace capture: the first, untraced step does."""
+
+    key = tuple(id(t) for t in taps)
+    hit = _PACKED_TAPS.get(key)
+    if hit is not None:
+        return hit[1]
+    mesh = taps[0].device()
+    per_device = [[ttnn.to_torch(local).to(torch.bfloat16).reshape(-1) for local in ttnn.get_device_tensors(tap)] for tap in taps]
+    host = torch.stack([pack_taps_rows([per_device[k][d] for k in range(4)]) for d in range(len(per_device[0]))]).unsqueeze(1).contiguous()
+    tensor = ttnn.from_torch(
+        host,
+        dtype=BF16,
+        layout=ttnn.TILE_LAYOUT,
+        device=mesh,
+        memory_config=ttnn.DRAM_MEMORY_CONFIG,
+        mesh_mapper=ttnn.ShardTensor2dMesh(mesh, mesh_shape=tuple(mesh.shape), dims=(None, 0)),
+    )
+    _PACKED_TAPS[key] = (tuple(taps), tensor)
+    return tensor
+
+
+def row_sfpu_defines(row_sfpu: int) -> list[tuple[str, str]]:
+    """The compute's define for the row-only SiLU: ``row_sfpu`` SFPU iterations on faces 0 and 1 (row 0 is all the step
+    uses; 2 is the least that is bit-equal to the whole tile in fp32-dest mode, NOTES 25b); 0 is today's whole-tile SiLU."""
+
+    if row_sfpu not in (0, 2, 4, 8):
+        raise ValueError(f"row_sfpu is 0, 2, 4 or 8 SFPU iterations a face, not {row_sfpu}")
+    return [("GDN_ROW_SFPU", str(row_sfpu))] if row_sfpu else []
+
+
+def run(projected, older, newest, taps, constants, norm, recurrent, out, *, debug=None, split: int = 1, row_sfpu=None, packed=None,
+        row_ops=None, packed_taps=None, gates_first=None, fast_reads=None, norms_paired=None, norms_rne=None, rec_merged=None):
     """The program on explicit tensors (local shapes, one tile row): ``projected`` [1,1,rows,4160] bf16;
     ``older`` the three older ring slots and ``newest`` the slot this token lands in, [1,1,rows,2560] bf16;
     ``taps`` 4 x [1,1,1,2560] bf16; ``constants`` from ``constant_tiles``; ``norm`` [1,1,1,128] bf16;
     ``recurrent`` [rows,12,128,128] fp32 (updated in place); ``out`` [1,1,rows,1536] bf16 (any memory layout the
-    TensorAccessor addresses); ``debug`` an optional [rows*12*18, 32, 32] fp32 tap tensor."""
+    TensorAccessor addresses); ``debug`` an optional [rows*12*18, 32, 32] fp32 tap tensor.  ``split`` = X > 1 runs each value
+    head on X cores (NOTES.md section 25), one row and no debug taps."""
 
     rows = fp.rows_of(projected)
     if fp.tile_width_of(projected) != PROJECTION_WIDTH:
@@ -243,15 +486,27 @@ def run(projected, older, newest, taps, constants, norm, recurrent, out, *, debu
     if len(older) != 3 or len(taps) != 4:
         raise ValueError("gdn_step takes three older ring slots and four taps")
     mesh = projected.device()
-    work, cores = placement(rows, mesh)
+    if split > 1 and debug is not None:
+        raise ValueError("the head split has no debug taps")
+    work, cores = placement(rows, mesh, split)
+    if split == 1:
+        work = [(core, items, group, None) for core, items, group in work]
 
+    if packed is None:  # the standalone probes set it through the environment; unset, today's unpacked conv
+        packed = os.environ.get("QWEN38_GDN_PACKED", "0") == "1"
+    if packed_taps is None:  # likewise
+        packed_taps = os.environ.get("QWEN38_GDN_PACKED_TAPS", "0") == "1"
+    if packed_taps and not packed:
+        raise ValueError("the pre-packed taps need the packed conv")
+    # with the pre-packed taps the reader's first tap accessor is the packed tensor's; the other three are not read
+    tap_args = (packed_taps_tensor(taps), *taps[1:]) if packed_taps else tuple(taps)
     reader_cta = [rows]
-    for tensor in (projected, *older, *taps, constants, norm, recurrent, newest):
+    for tensor in (projected, *older, *tap_args, constants, norm, recurrent, newest):
         reader_cta.extend(fp.accessor_args(tensor))
     reader_addrs = [
         projected.buffer_address(),
         *(t.buffer_address() for t in older),
-        *(t.buffer_address() for t in taps),
+        *(t.buffer_address() for t in tap_args),
         constants.buffer_address(),
         norm.buffer_address(),
         recurrent.buffer_address(),
@@ -259,12 +514,50 @@ def run(projected, older, newest, taps, constants, norm, recurrent, out, *, debu
     ]
     writer_cta = [rows, *fp.accessor_args(recurrent), *fp.accessor_args(out)]
     writer_addrs = [recurrent.buffer_address(), out.buffer_address()]
-    defines = [("INP_FLOAT32", "1")]
-    cbs = [fp.cb_descriptor(index, dtype, fp.TILE_BYTES[dtype], pages, cores) for index, dtype, pages in CBS]
+    defines = [("INP_FLOAT32", "1")] + ([("GDN_SPLIT", str(split))] if split > 1 else [])
+    if row_sfpu is None:  # the standalone probes set it through the environment; unset, today's whole-tile SiLU
+        row_sfpu = int(os.environ.get("QWEN38_GDN_ROW_SFPU", "0"))
+    defines += row_sfpu_defines(row_sfpu)
+    if packed and (rows != 1 or debug is not None):
+        raise ValueError("the packed conv runs one row and has no debug taps")
+    defines += packed_defines(packed)
+    if row_ops is None:  # likewise
+        row_ops = os.environ.get("QWEN38_GDN_ROW_OPS", "0") == "1"
+    defines += row_ops_defines(row_ops, row_sfpu)
+    defines += packed_taps_defines(packed_taps)
+    if gates_first is None:  # likewise
+        gates_first = os.environ.get("QWEN38_GDN_GATES_FIRST", "0") == "1"
+    if gates_first and debug is not None:
+        raise ValueError("the gates first change the debug taps' order")
+    defines += gates_first_defines(gates_first)
+    if fast_reads is None:  # likewise
+        fast_reads = os.environ.get("QWEN38_GDN_FAST_READS", "0") == "1"
+    if fast_reads and not packed:
+        raise ValueError("the fast reads need the packed conv")
+    if fast_reads:
+        fast_reads_check([*older, *([] if packed_taps else taps)])
+    defines += fast_reads_defines(fast_reads)
+    if norms_paired is None:  # likewise
+        norms_paired = os.environ.get("QWEN38_GDN_NORMS_PAIRED", "0") == "1"
+    if norms_paired and debug is not None:
+        raise ValueError("the paired norms have no debug taps")
+    defines += norms_paired_defines(norms_paired)
+    if norms_rne is None:  # likewise
+        norms_rne = os.environ.get("QWEN38_GDN_NORMS_RNE", "0") == "1"
+    if norms_rne and not (norms_paired and row_ops):
+        raise ValueError("the norms' roundings in DST need the paired norms and the row-only steps")
+    defines += norms_rne_defines(norms_rne)
+    if rec_merged is None:  # likewise
+        rec_merged = os.environ.get("QWEN38_GDN_REC_MERGED", "0") == "1"
+    if rec_merged and debug is not None:
+        raise ValueError("the merged recurrence has no debug taps")
+    defines += rec_merged_defines(rec_merged)
+    defines += early_defines(defines)
+    cbs = [fp.cb_descriptor(index, dtype, fp.TILE_BYTES[dtype], pages, cores) for index, dtype, pages in split_cbs(split, packed, norms_paired)]
     # the new state is read back by the compute (CB_SNEW) and drained by the writer (CB_OUTS): one allocation
     cbs.append(
         ttnn.CBDescriptor(
-            total_size=STATE_TILES * fp.TILE_BYTES[FP32],
+            total_size=STATE_TILES // split * fp.TILE_BYTES[FP32],
             core_ranges=cores,
             format_descriptors=[
                 ttnn.CBFormatDescriptor(buffer_index=CB_SNEW, data_format=FP32, page_size=fp.TILE_BYTES[FP32]),
@@ -284,27 +577,28 @@ def run(projected, older, newest, taps, constants, norm, recurrent, out, *, debu
         reader_cta,
         [
             (core, [*reader_addrs, len(items), *group, *(v for item in items for v in item)])
-            for core, items, group in work
+            for core, items, group, _ in work
         ],
+        defines=[d for d in defines if d[0] in READER_DEFINES],  # the reader's: state tiles, item args, packing, the early start
     )
     writer = fp.writer_kernel(
         WRITER,
         cores,
         writer_cta,
-        [(core, [*writer_addrs, len(items), *(v for lane, head, _ in items for v in (lane, head))]) for core, items, _ in work],
+        [(core, [*writer_addrs, len(items), *split_args(split, items, gather)[0]]) for core, items, _, gather in work],
         defines=defines,
     )
     compute = fp.compute_kernel(
         COMPUTE,
         cores,
         [],
-        [(core, [len(items)]) for core, items, _ in work],
+        [(core, [len(items), *split_args(split, items, gather)[1]]) for core, items, _, gather in work],
         defines=defines,
         fidelity=ttnn.MathFidelity.HiFi4,
         fp32_dest=True,
         unpack_to_dest_fp32=FP32_COPY_CBS,
     )
-    io = [projected, *older, *taps, constants, norm, recurrent, newest]
+    io = [projected, *older, *taps, *tap_args[:1] * bool(packed_taps), constants, norm, recurrent, newest]
     if debug is not None:
         io.append(debug)
     # the projection, the ring slots and the taps once per head group (multicast to the group's lanes), the fp32
@@ -321,7 +615,7 @@ def run(projected, older, newest, taps, constants, norm, recurrent, out, *, debu
         flops=rows * (2 * 4 * QKV_WIDTH + 6 * 2 * QK_WIDTH + 8 * HEADS * HEAD_DIM * HEAD_DIM + 6 * VALUE_WIDTH),
         cores=len(work),
     )
-    semaphores = [fp.semaphore_descriptor(0, cores), fp.semaphore_descriptor(1, cores)]
+    semaphores = [fp.semaphore_descriptor(k, cores) for k in range(3 if split > 1 else 2)]  # 2: the head split's gather
     fp.run_program([*io, out], fp.program_descriptor([reader, writer, compute], cbs, semaphores), meta=meta)
     return out
 

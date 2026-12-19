@@ -17,7 +17,15 @@ multicast programs with the mixer's shapes -- ``normalize_down`` (the four norm 
 into the ten down cores' CB while those prefetch their weight column) and ``low_rank_gate`` (five row cores fold two
 stacked tiles each and multicast the low-rank row into the twenty gate cores' CB while those prefetch their weight
 columns and normalized tiles); 3 programs + 2 collectives.  The tolerance class is BITWISE: every op is the chain's
-op or its LLK sequence.  Rows = 1 (the decode step)."""
+op or its LLK sequence.  Rows = 1 (the decode step).
+
+The weights are BF16 or BF8 (decode_matmul's default for the mixer).  A BF8 weight streams through a BF8 buffer, which the
+matmul unpacks to srcA as today's linear does, and the two matmul kernels (``down``, ``gate``) are built at the fidelity
+today's linear runs on that weight (``dense_math_fidelity_name``: HiFi4 for BF16, HiFi2 for BF8; the module's
+``weight_compute_config``).  Nothing else in those two kernels depends on it: the copies, the SFPU ops (typecast, silu,
+sigmoid, the gate multiply) take no fidelity, and the FPU branch sum is an ELWADD, which the LLK builds at LoFi whatever the
+kernel's fidelity (``add_init``; ``llk_math_eltwise_binary.h`` refuses more for anything but ELWMUL).  The norm and the
+low-rank fold stay on their own kernels at HiFi4."""
 
 from __future__ import annotations
 
@@ -50,6 +58,7 @@ LOWRANK_COMPUTE = fp.kernel_source(NAME, "lowrank_reduce_compute.cpp")
 LOWRANK_READER = fp.kernel_source(NAME, "lowrank_reduce_reader.cpp")
 LOWRANK_WRITER = fp.kernel_source(NAME, "lowrank_reduce_writer.cpp")
 _ZERO_FP32: dict[int, object] = {}
+WEIGHT_DTYPES = (BF16, ttnn.bfloat8_b)
 _NORM_ROWS: dict[int, object] = {}
 
 
@@ -57,6 +66,28 @@ def _mixer_module():
     from models.demos.blackhole.qwen38_flash_next.ttnn import final_mixer
 
     return final_mixer
+
+
+def _expect_weight(weight, shape, label):
+    """The mixer's down or up weight: BF16 or BF8, TILE, ``shape``."""
+
+    got = tuple(int(v) for v in weight.shape)
+    if got != shape or weight.dtype not in WEIGHT_DTYPES or weight.layout != ttnn.TILE_LAYOUT:
+        raise ValueError(f"{label} must be BF16 or BF8 TILE {shape}, got {weight.dtype} {weight.layout} {got}")
+
+
+def _weight_cb(index, weight, tiles, cores):
+    """A buffer of ``tiles`` pages in the weight's own format (the reader's page is the buffer's tile size)."""
+
+    return fp.cb_descriptor(index, weight.dtype, fp.TILE_BYTES[weight.dtype], tiles, cores)
+
+
+def matmul_fidelity(weight):
+    """The fidelity today's linear on ``weight`` runs with (``Qwen38TTNNFinalMixer.weight_compute_config``)."""
+
+    from models.demos.blackhole.qwen38_flash_next.ttnn.decode_matmul import dense_math_fidelity_name
+
+    return getattr(ttnn.MathFidelity, dense_math_fidelity_name(weight.dtype))
 
 
 def zero_tile(mesh):
@@ -109,7 +140,7 @@ def down(normalized, weight):
 
     rows = fp.rows_of(normalized)
     gr._expect(normalized, (1, 1, rows, FLAT_WIDTH), BF16, "final mixer normalized row")
-    gr._expect(weight, (1, 1, FLAT_WIDTH, RANK), BF16, "final mixer down")
+    _expect_weight(weight, (1, 1, FLAT_WIDTH, RANK), "final mixer down")
     mesh = normalized.device()
     out = fp.allocate((1, 1, rows, RANK), FP32, ttnn.TILE_LAYOUT, mesh)
     n_tiles = gr._tiles_wide(weight)
@@ -118,7 +149,7 @@ def down(normalized, weight):
     cores = fp.core_set(work)
     cbs = [
         fp.cb_descriptor(0, BF16, TILE_BF16, FLAT_TILES, cores),
-        fp.cb_descriptor(1, BF16, TILE_BF16, 2 * blk, cores),
+        _weight_cb(1, weight, 2 * blk, cores),
         fp.cb_descriptor(2, FP32, TILE_FP32, 1, cores),
         fp.cb_descriptor(16, FP32, TILE_FP32, 1, cores),
     ]
@@ -140,7 +171,9 @@ def down(normalized, weight):
             for w in work
         ],
     )
-    compute = fp.compute_kernel(gr.DOWN, cores, [FLAT_TILES, blk, 0, 1, 16, DOWN_SPILL, 2], fp32_dest=True)
+    compute = fp.compute_kernel(
+        gr.DOWN, cores, [FLAT_TILES, blk, 0, 1, 16, DOWN_SPILL, 2], fp32_dest=True, fidelity=matmul_fidelity(weight)
+    )
     writer = gr._writer(cores, [(out, 16)], [(w.core, [(1, w.start, 1, 1)]) for w in work])
     # the weight once (each core its column), the normalized row once per core, the fp32 partial out; the matmul
     meta = fp.program_meta(
@@ -207,7 +240,7 @@ def gate(low_rank_row, normalized, up):
     rows = fp.rows_of(low_rank_row)
     gr._expect(low_rank_row, (1, 1, rows, RANK), BF16, "final mixer low-rank row")
     gr._expect(normalized, (1, 1, rows, FLAT_WIDTH), BF16, "final mixer normalized row")
-    gr._expect(up, (1, 1, RANK, FLAT_WIDTH), BF16, "final mixer up")
+    _expect_weight(up, (1, 1, RANK, FLAT_WIDTH), "final mixer up")
     mesh = low_rank_row.device()
     out = fp.allocate((1, 1, rows, LOCAL_HIDDEN), BF16, ttnn.TILE_LAYOUT, mesh)
     n_tiles = gr._tiles_wide(up)
@@ -215,7 +248,7 @@ def gate(low_rank_row, normalized, up):
     cores = fp.core_set(work)
     cbs = [
         fp.cb_descriptor(0, BF16, TILE_BF16, RANK_TILES, cores),
-        fp.cb_descriptor(1, BF16, TILE_BF16, BRANCHES * RANK_TILES, cores),
+        _weight_cb(1, up, BRANCHES * RANK_TILES, cores),
         fp.cb_descriptor(2, BF16, TILE_BF16, BRANCHES, cores),
         fp.cb_descriptor(3, BF16, TILE_BF16, 1, cores),
         fp.cb_descriptor(4, BF16, TILE_BF16, BRANCHES, cores),
@@ -249,6 +282,7 @@ def gate(low_rank_row, normalized, up):
         [RANK_TILES, BRANCHES, 0, 1, 2, 3, 4, 5, 6, 16, UP_SPILL, 7],
         fp32_dest=True,
         unpack_to_dest_fp32=(2, 4, 5),
+        fidelity=matmul_fidelity(up),
     )
     writer = gr._writer(cores, [(out, 16)], [(w.core, [(1, w.start, 1, 1)]) for w in work])
     # the up weight and the normalized row once (each core its columns), the low-rank row once per core, the block
@@ -283,7 +317,7 @@ def normalize_down(residual, gathered_stats, norm_scale, weight):
     rows = gr.residual_rows(residual)
     gr._expect(gathered_stats, (1, BRANCHES, rows, fp.TILE * gr.STATS_TILES), BF16, "final mixer gathered stats")
     gr._expect(norm_scale, (1, BRANCHES, fp.TILE, LOCAL_HIDDEN), FP32, "final mixer norm_scale rows")
-    gr._expect(weight, (1, 1, FLAT_WIDTH, RANK), BF16, "final mixer down")
+    _expect_weight(weight, (1, 1, FLAT_WIDTH, RANK), "final mixer down")
     mesh = residual.device()
     normalized = fp.allocate((1, 1, rows, FLAT_WIDTH), BF16, ttnn.TILE_LAYOUT, mesh)
     partial = fp.allocate((1, 1, rows, RANK), FP32, ttnn.TILE_LAYOUT, mesh)
@@ -303,7 +337,7 @@ def normalize_down(residual, gathered_stats, norm_scale, weight):
         fp.cb_descriptor(7, BF16, TILE_BF16, HIDDEN_TILES, p_set),
         fp.cb_descriptor(16, BF16, TILE_BF16, HIDDEN_TILES, p_set),
         fp.cb_descriptor(8, BF16, TILE_BF16, FLAT_TILES, all_set),
-        fp.cb_descriptor(9, BF16, TILE_BF16, FLAT_TILES, w_set),
+        _weight_cb(9, weight, FLAT_TILES, w_set),
         fp.cb_descriptor(10, FP32, TILE_FP32, 1, w_set),
         fp.cb_descriptor(17, FP32, TILE_FP32, 1, w_set),
     ]
@@ -345,7 +379,9 @@ def normalize_down(residual, gathered_stats, norm_scale, weight):
         recv_tiles=FLAT_TILES,
         senders=BRANCHES,
     )
-    down_k = fp.compute_kernel(gr.DOWN, w_set, [FLAT_TILES, 8, 8, 9, 17, DOWN_SPILL, 10], fp32_dest=True)
+    down_k = fp.compute_kernel(
+        gr.DOWN, w_set, [FLAT_TILES, 8, 8, 9, 17, DOWN_SPILL, 10], fp32_dest=True, fidelity=matmul_fidelity(weight)
+    )
     writer = gr._writer(w_set, [(partial, 17)], [(core, [(1, w, 1, 1)]) for w, core in enumerate(workers)])
     # the norm operands and the weight once, the normalized row and the partial out; the normalized row multicast
     # into the down cores' CB (L1); the norm's four passes per element, then the down matmul
@@ -383,7 +419,7 @@ def low_rank_gate(gathered_partials, normalized, up):
         raise ValueError(f"final mixer gathered partials must be fp32 TILE [4, 1, 1, {RANK}], got {shape}")
     rows = 1
     gr._expect(normalized, (1, 1, rows, FLAT_WIDTH), BF16, "final mixer normalized row")
-    gr._expect(up, (1, 1, RANK, FLAT_WIDTH), BF16, "final mixer up")
+    _expect_weight(up, (1, 1, RANK, FLAT_WIDTH), "final mixer up")
     mesh = gathered_partials.device()
     zero = zero_tile(mesh)
     block = fp.allocate((1, 1, rows, LOCAL_HIDDEN), BF16, ttnn.TILE_LAYOUT, mesh)
@@ -399,7 +435,7 @@ def low_rank_gate(gathered_partials, normalized, up):
         fp.cb_descriptor(3, BF16, TILE_BF16, t, p_set),
         fp.cb_descriptor(16, BF16, TILE_BF16, t, p_set),
         fp.cb_descriptor(8, BF16, TILE_BF16, RANK_TILES, all_set),
-        fp.cb_descriptor(9, BF16, TILE_BF16, BRANCHES * RANK_TILES, w_set),
+        _weight_cb(9, up, BRANCHES * RANK_TILES, w_set),
         fp.cb_descriptor(10, BF16, TILE_BF16, BRANCHES, w_set),
         fp.cb_descriptor(11, BF16, TILE_BF16, 1, w_set),
         fp.cb_descriptor(12, BF16, TILE_BF16, BRANCHES, w_set),
@@ -450,6 +486,7 @@ def low_rank_gate(gathered_partials, normalized, up):
         [RANK_TILES, BRANCHES, 8, 9, 10, 11, 12, 13, 14, 18, UP_SPILL, 15],
         fp32_dest=True,
         unpack_to_dest_fp32=(10, 12, 13),
+        fidelity=matmul_fidelity(up),
     )
     writer = gr._writer(w_set, [(block, 18)], [(core, [(1, j, 1, 1)]) for j, core in enumerate(workers)])
     # the partials, the pad, the normalized row and the up weight once, the block out; the low-rank row multicast

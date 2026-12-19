@@ -41,6 +41,9 @@ MAC_FORM = 0  # 0: mac(row, tap, acc) = row * tap + acc (the golden); 1: tap * a
 GATE_COMPUTE = fp.kernel_source(NAME, "gate_compute.cpp")
 GATE_READER = fp.kernel_source(NAME, "gate_reader.cpp")
 GATE_WRITER = fp.kernel_source(NAME, "gate_writer.cpp")
+# The gate's products, their sums and the gated products on the four branch rows alone (gate_compute.cpp's ROWS: SFPU iterations on
+# faces 0 and 1; 2 is rows 0 to 3) instead of whole tiles: the same instructions on the rows that hold values, bitwise.  0: today's.
+GATE_ROW_SFPU = 0
 _CONSTANTS: dict[int, tuple] = {}
 
 
@@ -219,7 +222,7 @@ def gate(key_global, query_global, value, *, debug: bool = False):
     compute = fp.compute_kernel(
         GATE_COMPUTE,
         one,
-        [GLOBAL_TILES, LOCAL_TILES, int(debug)],
+        [GLOBAL_TILES, LOCAL_TILES, int(debug), GATE_ROW_SFPU],
         fp32_dest=True,
         unpack_to_dest_fp32=(2, 4, 5, 6, 7, 8),
     )
@@ -472,9 +475,15 @@ def ple_layer_fused(layer, residual, state, *, token_id=None, prepared_ple=None,
     from models.demos.blackhole.qwen38_flash_next.ttnn import ple as pm
 
     if layer.ple is None or prepared_ple is None:
-        return type(layer)._apply_ple(
-            layer, residual, state, token_id=token_id, prepared_ple=prepared_ple, release_input=release_input
-        )
+        # The chain's body: ``_apply_ple`` calls this hook first when it is bound, so unbind it for the call (without, a step
+        # with no prepared row, such as one layer traced alone, recursed until RecursionError).
+        bound, layer._fused_apply_ple = layer._fused_apply_ple, None
+        try:
+            return type(layer)._apply_ple(
+                layer, residual, state, token_id=token_id, prepared_ple=prepared_ple, release_input=release_input
+            )
+        finally:
+            layer._fused_apply_ple = bound
     module, ple_state = layer.ple, state.ple
     branch_rows = ttnn.permute(residual, (0, 2, 1, 3), memory_config=ttnn.DRAM_MEMORY_CONFIG)
     module._validate_residual(branch_rows, label="PLE residual input")
@@ -656,7 +665,7 @@ def gate_lanes(key_global, query_global, value, lanes: int):
         [(c, [t.buffer_address() for t in tensors] + [u * GLOBAL_TILES, u * LOCAL_TILES]) for u, c in enumerate(cores)],
     )
     compute = fp.compute_kernel(
-        GATE_COMPUTE, core_set, [GLOBAL_TILES, LOCAL_TILES, 0], fp32_dest=True, unpack_to_dest_fp32=(2, 4, 5, 6, 7, 8)
+        GATE_COMPUTE, core_set, [GLOBAL_TILES, LOCAL_TILES, 0, 0], fp32_dest=True, unpack_to_dest_fp32=(2, 4, 5, 6, 7, 8)
     )
     writer = fp.writer_kernel(
         GATE_WRITER,

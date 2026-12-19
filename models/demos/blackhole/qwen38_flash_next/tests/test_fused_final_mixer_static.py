@@ -124,7 +124,7 @@ def test_merged_programs_are_f2s_multicast_programs_with_the_mixers_shapes():
         "semaphores=[fp.semaphore_descriptor(0, all_set)]",
     ):
         assert pin in nd and pin in f2_nd, pin
-    assert "[FLAT_TILES, 8, 8, 9, 17, DOWN_SPILL, 10], fp32_dest=True)" in nd
+    assert "[FLAT_TILES, 8, 8, 9, 17, DOWN_SPILL, 10], fp32_dest=True, fidelity=matmul_fidelity(weight) )" in nd
     assert "gr.NORM" in nd and "gr.DOWN" in nd and "gr._rectangle(mesh, *DOWN_GRID, rows_above=BRANCHES)" in nd
     assert 'gr.avg_scaler("chain")' in nd and "[scaler_bits, gr._bits(gr.EPS)]" in nd
     lg = _flat(inspect.getsource(fm.low_rank_gate))
@@ -184,3 +184,30 @@ def test_manifest_lists_the_files():
         "ttnn/fused/final_mixer/kernels/lowrank_reduce_writer.cpp",
     ):
         assert path in manifest, path
+
+
+def test_bf8_weights_stream_in_their_own_format_at_todays_fidelity():
+    """BF8 mixer weights (decode_matmul's default): each weight buffer takes the weight's format (the readers' page is the
+    buffer's tile size), the two matmul kernels are built at the fidelity today's linear runs on that format, and the
+    module admits BF16 and BF8 only."""
+
+    import ttnn
+
+    from models.demos.blackhole.qwen38_flash_next.ttnn import final_mixer as module
+
+    assert fm.WEIGHT_DTYPES == (ttnn.bfloat16, ttnn.bfloat8_b)
+    weight = lambda dtype: type("W", (), {"dtype": dtype})()  # noqa: E731
+    assert fm.matmul_fidelity(weight(ttnn.bfloat16)) == ttnn.MathFidelity.HiFi4
+    assert fm.matmul_fidelity(weight(ttnn.bfloat8_b)) == ttnn.MathFidelity.HiFi2
+    for fn, cb, tensor in ((fm.normalize_down, 9, "weight"), (fm.low_rank_gate, 9, "up"), (fm.down, 1, "weight"), (fm.gate, 1, "up")):
+        src = _flat(inspect.getsource(fn))
+        assert f"_weight_cb({cb}, {tensor}," in src, fn.__name__
+        assert f"fidelity=matmul_fidelity({tensor})" in src, fn.__name__
+        assert f"fp.cb_descriptor({cb}, BF16" not in src, fn.__name__
+    hook = _flat(inspect.getsource(module.Qwen38TTNNFinalMixer.__init__))
+    assert "weights.weight_dtype not in (ttnn.bfloat16, ttnn.bfloat8_b)" in hook
+    # the gate kernel's other ops take no fidelity: SFPU ops, copies, and the branch sum's ELWADD (built at LoFi by add_init)
+    gate_src = Path(gr.GATE).read_text() if Path(str(gr.GATE)).exists() else ""
+    if gate_src:
+        assert "mul_tiles" not in gate_src and "mul_binary_tile" in gate_src
+

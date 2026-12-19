@@ -14,7 +14,8 @@
 // CBs: 0 key (bf16, Wt), 1 query (bf16, Wt), 2 products (fp32, Wt), 3 reduce scaler (fp32, 1; waited, ignored),
 // 4 sum (fp32, 1), 5 scale tile (fp32, 1), 6 gate copy (fp32, 1), 7 coefficient (fp32, 1), 8 bcast (fp32, 1),
 // 9 value branches (bf16, Vt), 16 gated (bf16, Vt).  Compile-time args: 0 Wt (80), 1 Vt (20), 2 debug (1: also pack
-// the sum and coefficient tiles to CBs 17 / 18 for the writer).
+// the sum and coefficient tiles to CBs 17 / 18 for the writer), 3 ROWS (0: whole tiles, the chain's calls; else the SFPU
+// iterations a face of the products, their sums and the gated products, on faces 0 and 1: 2 is the four branch rows).
 #include <cstdint>
 
 #include "api/compute/compute_kernel_hw_startup.h"
@@ -33,6 +34,22 @@ void kernel_main() {
     constexpr uint32_t Wt = get_compile_time_arg_val(0);
     constexpr uint32_t Vt = get_compile_time_arg_val(1);
     constexpr uint32_t DEBUG = get_compile_time_arg_val(2);
+    // Compile-time arg 3, ROWS: 0, the chain's calls on whole tiles; else the products, their sums and the gated products run
+    // that many SFPU iterations on faces 0 and 1 (VectorMode::R: 2 covers rows 0 to 3, the four branch rows, the only rows of
+    // these tiles that hold values).  Rows 0 to 3 get the chain's instructions on the chain's operands, so the same bits; the rows
+    // past them keep the first operand's, which is zero padding (the chain's product and sum of zero padding are zero too).
+    constexpr uint32_t ROWS = get_compile_time_arg_val(3);
+    [[maybe_unused]] auto mul_rows = [](uint32_t a, uint32_t b, uint32_t o) {
+        using namespace ckernel;
+        MATH((SFPU_BINARY_CALL(DST_SYNC_MODE, DST_ACCUM_MODE, calculate_sfpu_binary_mul,
+                               (APPROX, ckernel::BinaryOp::MUL, (ROWS != 0 ? ROWS : 8), DST_ACCUM_MODE), a, b, o, VectorMode::R)));
+    };
+    [[maybe_unused]] auto add_rows = [](uint32_t a, uint32_t b, uint32_t o) {
+        using namespace ckernel;
+        MATH((SFPU_BINARY_CALL(DST_SYNC_MODE, DST_ACCUM_MODE, calculate_sfpu_binary,
+                               (APPROX, ckernel::BinaryOp::ADD, (ROWS != 0 ? ROWS : 8), DST_ACCUM_MODE, ckernel::DstRoundingMode::Default),
+                               a, b, o, VectorMode::R)));
+    };
     constexpr uint32_t c_key = 0, c_query = 1, c_prod = 2, c_scaler = 3, c_sum = 4, c_scale = 5, c_gate = 6, c_coef = 7,
                        c_bc = 8, c_val = 9, c_out = 16, c_dbg_sum = 17, c_dbg_coef = 18;
     constexpr uint32_t MIN_BITS = 0x358637bdu;  // 1e-6f
@@ -41,52 +58,92 @@ void kernel_main() {
     DataflowBuffer key(c_key), query(c_query), prod(c_prod), scaler(c_scaler), sum(c_sum), scale(c_scale), gate(c_gate),
         coef(c_coef), bc(c_bc), val(c_val), out(c_out);
 
-    {
-        FUSED_ZONE("fz_pl_gate_c_products");
-        // 1. products: fp32(key) * fp32(query), packed fp32
+    if constexpr (ROWS != 0) {
+        FUSED_ZONE("fz_pl_gate_c_rows");
+        // 1 and 2 on the branch rows, in one DST pass: the chain's fp32 products and its ttnn.sum over W (the accurate fp32 SFPU
+        // fold, compute_kernel_lib::reduce's REDUCE_ROW SFPU path: tile 0 seeds the accumulator, each later tile is added in
+        // order, then sfpu_reduce's row sum).  The chain packs each fp32 product to L1 and copies it back into the fp32 DST, exact
+        // both ways, so the fold sees the same values.  The product and the add run ROWS SFPU iterations on faces 0 and 1.
         key.wait_front(Wt);
         query.wait_front(Wt);
+        scaler.wait_front(1);  // the reduce scaler the helper waits on (unused by the SFPU path)
         reconfig_data_format(c_key, c_query);
-        pack_reconfig_data_format(c_prod);
-        copy_init(c_key);
-        mul_binary_tile_init();
+        pack_reconfig_data_format(c_sum);
+        tile_regs_acquire();
         for (uint32_t t = 0; t < Wt; ++t) {
-            tile_regs_acquire();
+            const uint32_t d = t == 0 ? 0 : 1;  // tile 0's product is the accumulator; later ones go to the work slot
             reconfig_data_format_srca(c_query, c_key);
             copy_init(c_key);
-            copy_tile(c_key, t, 0);
+            copy_tile(c_key, t, d);
             reconfig_data_format_srca(c_key, c_query);
             copy_init(c_query);
-            copy_tile(c_query, t, 1);
-            mul_binary_tile(0, 1, 0);
-            tile_regs_commit();
-            prod.reserve_back(1);
-            tile_regs_wait();
-            pack_tile(0, c_prod);
-            tile_regs_release();
-            prod.push_back(1);
+            copy_tile(c_query, t, d + 1);
+            mul_binary_tile_init();
+            mul_rows(d, d + 1, d);
+            if (t > 0) {
+                add_binary_tile_init();
+                add_rows(0, 1, 0);
+            }
         }
+        sfpu_reduce_init<PoolType::SUM, DataFormat::Float32>();
+        sfpu_reduce<PoolType::SUM, DataFormat::Float32, ReduceDim::REDUCE_ROW>(0, 1, 1);
+        tile_regs_commit();
+        sum.reserve_back(1);
+        tile_regs_wait();
+        pack_tile(0, c_sum);
+        tile_regs_release();
+        sum.push_back(1);
         key.pop_front(Wt);
         query.pop_front(Wt);
-    }
-
-    {
-        FUSED_ZONE("fz_pl_gate_c_sum");
-        // 2. the chain's ttnn.sum over W: the accurate fp32 SFPU fold (the helper waits on the scaler, pops the input)
-        compute_kernel_lib::reduce<
-            PoolType::SUM,
-            ReduceDim::REDUCE_ROW,
-            c_prod,
-            c_scaler,
-            c_sum,
-            compute_kernel_lib::ReduceInputPolicy::BulkWaitBulkPop,
-            compute_kernel_lib::ReduceDataFormatReconfigMode::INPUT,
-            ReduceFp32Mode::Accurate>(
-            compute_kernel_lib::ReduceInputBlockShape::of(1, Wt, 1),
-            compute_kernel_lib::ReduceInputMemoryLayout::contiguous(),
-            compute_kernel_lib::NoAccumulation{},
-            compute_kernel_lib::NoOp{});
         scaler.pop_front(1);
+    } else {
+        {
+            FUSED_ZONE("fz_pl_gate_c_products");
+            // 1. products: fp32(key) * fp32(query), packed fp32
+            key.wait_front(Wt);
+            query.wait_front(Wt);
+            reconfig_data_format(c_key, c_query);
+            pack_reconfig_data_format(c_prod);
+            copy_init(c_key);
+            mul_binary_tile_init();
+            for (uint32_t t = 0; t < Wt; ++t) {
+                tile_regs_acquire();
+                reconfig_data_format_srca(c_query, c_key);
+                copy_init(c_key);
+                copy_tile(c_key, t, 0);
+                reconfig_data_format_srca(c_key, c_query);
+                copy_init(c_query);
+                copy_tile(c_query, t, 1);
+                mul_binary_tile(0, 1, 0);
+                tile_regs_commit();
+                prod.reserve_back(1);
+                tile_regs_wait();
+                pack_tile(0, c_prod);
+                tile_regs_release();
+                prod.push_back(1);
+            }
+            key.pop_front(Wt);
+            query.pop_front(Wt);
+        }
+
+        {
+            FUSED_ZONE("fz_pl_gate_c_sum");
+            // 2. the chain's ttnn.sum over W: the accurate fp32 SFPU fold (the helper waits on the scaler, pops the input)
+            compute_kernel_lib::reduce<
+                PoolType::SUM,
+                ReduceDim::REDUCE_ROW,
+                c_prod,
+                c_scaler,
+                c_sum,
+                compute_kernel_lib::ReduceInputPolicy::BulkWaitBulkPop,
+                compute_kernel_lib::ReduceDataFormatReconfigMode::INPUT,
+                ReduceFp32Mode::Accurate>(
+                compute_kernel_lib::ReduceInputBlockShape::of(1, Wt, 1),
+                compute_kernel_lib::ReduceInputMemoryLayout::contiguous(),
+                compute_kernel_lib::NoAccumulation{},
+                compute_kernel_lib::NoOp{});
+            scaler.pop_front(1);
+        }
     }
 
     {
@@ -186,7 +243,11 @@ void kernel_main() {
             copy_init(c_bc);
             copy_tile(c_bc, 0, 1);
             mul_binary_tile_init();
-            mul_binary_tile(0, 1, 0);
+            if constexpr (ROWS != 0) {
+                mul_rows(0, 1, 0);  // the value's branch rows times the coefficient column; the rows past them are the value's zeros
+            } else {
+                mul_binary_tile(0, 1, 0);
+            }
             tile_regs_commit();
             out.reserve_back(1);
             tile_regs_wait();

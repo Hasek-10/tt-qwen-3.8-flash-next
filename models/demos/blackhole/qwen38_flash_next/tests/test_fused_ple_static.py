@@ -60,7 +60,7 @@ def test_hook_is_pinned():
 
 
 def test_kernel_contracts():
-    assert _ct_args(K["GATE_COMPUTE"]) == [0, 1, 2] and K["GATE_READER"].count("TensorAccessorArgs<") == 5
+    assert _ct_args(K["GATE_COMPUTE"]) == [0, 1, 2, 3] and K["GATE_READER"].count("TensorAccessorArgs<") == 5
     assert _ct_args(K["GATE_READER"]) == [0, 1] and _ct_args(K["GATE_WRITER"]) == [0, 1]
     assert K["GATE_WRITER"].count("TensorAccessorArgs<") == 3
     assert _ct_args(K["NORM_COMPUTE"]) == [0, 1, 2, 3]
@@ -98,6 +98,28 @@ def test_gate_kernel_carries_the_chain_ops_in_order():
     assert "ReduceInputBlockShape::of(1, Wt, 1)" in c and "reduce_tile<" not in c
     assert "REDUCE_ROW>(1.0f);" in K["GATE_READER"]
     assert "unpack_to_dest_fp32=(2, 4, 5, 6, 7, 8)" in inspect.getsource(ple.gate)
+
+
+def test_gate_rows_branch_is_the_chain_ops_on_the_branch_rows():
+    """gate_compute.cpp's ROWS (compile-time arg 3, off by default): the chain's product, its accurate fold (tile 0 seeds, an add a
+    later tile in order, then the row sum) and the gated product, each SFPU call on faces 0 and 1 with ROWS iterations; the
+    whole-tile calls stay as the other branch."""
+
+    c = K["GATE_COMPUTE"]
+    assert "constexpr uint32_t ROWS = get_compile_time_arg_val(3);" in c and c.count("if constexpr (ROWS != 0) {") == 2
+    order = [
+        "const uint32_t d = t == 0 ? 0 : 1;",
+        "mul_rows(d, d + 1, d);",
+        "add_rows(0, 1, 0);",
+        "sfpu_reduce<PoolType::SUM, DataFormat::Float32, ReduceDim::REDUCE_ROW>(0, 1, 1);",
+        "ReduceFp32Mode::Accurate>(",  # the whole-tile branch follows
+        "mul_rows(0, 1, 0);",
+    ]
+    positions = [c.index(o) for o in order]
+    assert positions == sorted(positions), order
+    assert "(APPROX, ckernel::BinaryOp::MUL, (ROWS != 0 ? ROWS : 8), DST_ACCUM_MODE), a, b, o, VectorMode::R" in c
+    assert "(APPROX, ckernel::BinaryOp::ADD, (ROWS != 0 ? ROWS : 8), DST_ACCUM_MODE, ckernel::DstRoundingMode::Default)" in c
+    assert ple.GATE_ROW_SFPU == 0 and "int(debug), GATE_ROW_SFPU]" in inspect.getsource(ple.gate)
 
 
 def test_norm_kernel_is_the_fuse_gamma_form():

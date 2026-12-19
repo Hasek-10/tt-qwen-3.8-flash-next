@@ -312,10 +312,10 @@ class Qwen38TTNNFinalMixer:
         # sum) bind at construction; the pinned chain below stays the class body.
         from models.demos.blackhole.qwen38_flash_next.ttnn import fused as fused_kernels
 
-        if fused_kernels.enabled("final_mixer") and weights.weight_dtype != ttnn.bfloat16:
+        if fused_kernels.enabled("final_mixer") and weights.weight_dtype not in (ttnn.bfloat16, ttnn.bfloat8_b):
             raise ValueError(
-                "QWEN38_FUSED=final_mixer streams BF16 mixer weights through BF16 circular buffers; "
-                f"these final mixer weights are {weights.weight_dtype}"
+                "QWEN38_FUSED=final_mixer streams BF16 or BF8 mixer weights (at the fidelity of their format, as the "
+                f"linears below); these final mixer weights are {weights.weight_dtype}"
             )
         if fused_kernels.enabled("final_mixer"):
             self._fused_forward = functools.partial(fused_kernels.kernel("final_mixer").fused, self)
