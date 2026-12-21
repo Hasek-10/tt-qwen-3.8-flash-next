@@ -21,6 +21,7 @@ page says how they are organized, so that a reader can tell what is served, what
 |---|---|---|---|---|
 | Six agents on one QuietBox 2 | `qb2-lanes-2026-11-02` | `quietbox2` (cut from `perf/lanes-upstream-oct15`) | The model served to six requests at once: batched lanes, shared-prefix reuse, per-conversation checkpoints. | [QUIETBOX2.md](QUIETBOX2.md) |
 | Persistent decode preview | `qb2-persistent-decode-2026-12-19` | `perf/persistent-decode` | A decode path in which every layer is one launch of a program that stays loaded: 6.6 ms a decode step against 28.5 ms. A measured prototype; the server does not use it yet. | [releases/2026-12-19-persistent-decode.md](releases/2026-12-19-persistent-decode.md) |
+| Persistent decode start-state fix | `qb2-persistent-decode-fix-2026-12-21` | `perf/persistent-decode` | The 2026-12-19 preview with a fix for wrong output, with no error, when the chips held data from an earlier program. Use this in place of the preview. | [releases/2026-12-21-start-state-fix.md](releases/2026-12-21-start-state-fix.md) |
 
 The served line also carries the 256K-context server and the model-card benchmarks of 2026-12-15 in its
 [README](../README.md); they are not tagged.
