@@ -301,6 +301,51 @@ def uniform_caps(plans: dict, streamers: int, every: bool = False) -> dict:
     return caps
 
 
+# ---- the start write of the activation row's last 128 bytes
+ACT_START = (fl.ACT["ACT_IDS"], fl.ACT_BYTES)  # the activation row's ids slot and GO slot, 64 bytes each
+
+
+def rect_cores(geo) -> list:
+    """The logical cores the route's multicast rectangles (``geo.rects``, NoC-0 corners) cover: the activation row's and GO's
+    destinations."""
+
+    return [c for c, (x, y) in sorted(geo.noc.items()) if any(x0 <= x <= x1 and y0 <= y <= y1 for x0, y0, x1, y1, *_ in geo.rects)]
+
+
+def act_start(geo, act: int) -> list:
+    """The start write of the one-row activation row's last 128 bytes, its ids slot and its GO slot, on every core of the route's
+    rectangles of every chip: (chip, NoC x y, address, zeros).  The route multicasts the activation row and GO, a phase counter,
+    to every core of its rectangles, and the streamers' and the helpers' readers and compute wait on GO with a signed comparison
+    (route_streamer.hpp), so a GO word that holds bytes another program left lets a core take the row before the route has
+    written it.  The activation tensor is uploaded (from zeros) on the streamers alone, and on every other core its range holds
+    what the last program left there; so the install writes it.  Every launch ends with GO zero on every core again."""
+
+    lo, hi = ACT_START
+    data = bytes(hi - lo)
+    return [(int(d), tuple(geo.noc[c]), act + lo, data) for d in geo.device_ids for c in rect_cores(geo)]
+
+
+def act_start_missing(writes, geo, act: int) -> list:
+    """What of ``act_start``'s bytes the host writes ``writes`` (chip, NoC x y, address, bytes) leave unwritten or not zero, a
+    line a core; empty when every core of the rectangles of every chip has the 128 bytes zero."""
+
+    lo, hi = ACT_START
+    got = {}
+    for d, noc, addr, data in writes:
+        img = got.setdefault((int(d), tuple(noc)), np.full(hi - lo, -1, np.int16))
+        a, b = max(addr, act + lo), min(addr + len(data), act + hi)
+        if a < b:
+            img[a - act - lo : b - act - lo] = np.frombuffer(bytes(data), np.uint8)[a - addr : b - addr]
+    out = []
+    for d in geo.device_ids:
+        for c in rect_cores(geo):
+            img = got.get((int(d), tuple(geo.noc[c])))
+            if img is None or (img != 0).any():
+                out.append(f"chip {d} core {c}: " + ("nothing written" if img is None else
+                                                     f"{int((img < 0).sum())} bytes unwritten, {int((img > 0).sum())} not zero"))
+    return out
+
+
 class OneShot:
     def __init__(self, mesh, layers: list[int], opts: dict | None = None, tail=(), proj=(), out=(), defer: bool = False):
         """``tail``: the layers whose launch also runs the next layer's attention GR read (it needs that layer's weights).
@@ -351,6 +396,8 @@ class OneShot:
             for d in self.geo.device_ids:
                 self.poke(d, HUB["ONES_OFF"], bf(ones))
                 self.poke(d, HUB["MASK_OFF"], mask.tobytes())
+            for d, noc, address, data in act_start(self.geo, self.act):  # the activation row's ids and GO slots, every core
+                ttnn.cluster.write_to_core(d, *noc, address, data)
 
     def set_helpers(self, cores):
         """Before ``load``: ``cores`` (idle in every launch: no streamer, hub or head core) become helper cores.  A helper runs
