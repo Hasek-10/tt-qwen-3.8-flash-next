@@ -36,6 +36,7 @@ from __future__ import annotations
 import functools
 import math
 import os
+from contextvars import ContextVar
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Callable
@@ -103,6 +104,7 @@ INDEX_KV_HEADS = 1
 INDEX_HEAD_DIM = 128
 COMPRESS_RATIO = 4
 TOKEN_BUDGET = 2048
+SLAB_SCORE_LIMIT = ContextVar("slab_score_limit", default=None)
 BLOCK_TOPK = TOKEN_BUDGET // COMPRESS_RATIO
 
 # The served fused decode path runs one token's five K = 2560 projections as one DRAM-sharded linear against a merged
@@ -5887,6 +5889,11 @@ class Qwen38TTNNQSA:
         blocks = self.allocated_compressed_blocks
         block_ids_parts = []
         scores_rs_ag = self.glue.enabled("qsa_scores_rs_ag")
+        # Only the capture for a bounded prefix can omit the right-hand columns.
+        # Keep the full cache address and the ordinary device-order reduction.
+        limit = SLAB_SCORE_LIMIT.get()
+        if limit and not scores_rs_ag:
+            blocks = min(blocks, limit // COMPRESS_RATIO)
         mask_value = slab_scores_mask_value(self.glue)
         for block_index, (start, block_rows) in enumerate(slab_score_blocks(rows)):
             score_tiles = []
@@ -5960,6 +5967,11 @@ class Qwen38TTNNQSA:
                     chunk.complete_blocks_col, constants.arange_blocks_row, start, mask_value, block_rows
                 )
             )
+            if blocks < self.allocated_compressed_blocks:
+                narrow = ttnn.slice(mask, (0, 0, 0, 0), (1, 1, block_rows, blocks), memory_config=dram)
+                if not hoisted:
+                    _deallocate(mask)
+                mask, hoisted = narrow, False
             masked = ttnn.add(scores, mask, memory_config=dram, fast_and_approximate_mode=False)
             _deallocate(scores, *(() if hoisted else (mask,)))
             _require_shape(masked, (1, 1, block_rows, blocks), "masked QSA slab block scores")

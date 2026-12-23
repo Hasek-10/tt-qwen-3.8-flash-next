@@ -16,7 +16,7 @@
 // and 10 of the W2 slice (tile columns 2 j and 2 j + 1 of 80, K tiles 0..4 each).  Strip j's expert e starts at the tensor's
 // address + ((j % 5) 512 + e) 30 tiles in bank j / 5.
 //
-// Work split: core c of C takes the experts e with e % C == c.  Its reader scans the routing indices once, lists each of its experts'
+// Work split: core c of C takes groups c, c+C, ... in expert order. Each reader counts, then stably lists the experts'
 // (row, slot) entries, and sends them in groups of up to 32: per group the 32 rows of x (padded with the group's first row) and the
 // expert's 1,200 quarter tiles, read from the 40 strips.  The compute tilizes the rows, multiplies, applies SiLU and the gate product,
 // multiplies by W2 two output tile columns at a time and untilizes them from DST; the writer puts each valid row's 64 values at
@@ -47,7 +47,7 @@ namespace pd_blocks {
 struct ExpertRows {
     static constexpr uint32_t EXPERTS = 512, TOP_K = 10, STRIPS = 40, PER_BANK = 5, SHARE = 30, W01_PER = 20, W2_PER = 10;
     static constexpr uint32_t K_TILES = 80, K_CHUNK = 20, N_TILES = 10, GATE = 5, GROUP = 32;
-    static constexpr uint32_t ROW_BYTES = 5120, CHUNK_BYTES = 1280, W_TILE = 576, OUT_SEG = 128, MAX_LOCAL = 64, IDX_SLOT = 64;
+    static constexpr uint32_t ROW_BYTES = 5120, CHUNK_BYTES = 1280, W_TILE = 576, OUT_SEG = 128, IDX_SLOT = 64;
     // a group's control page for the writer: [expert, valid rows, then valid entries (row | slot << 16)]
     static constexpr uint32_t CTL_WORDS = 2 + GROUP;
 
@@ -86,7 +86,7 @@ struct ExpertRows {
             const uint32_t banks = a[5];
 
             // scratch: the indices (a row of ten in each 64-byte slot: a DRAM page lands at its offset within 64 bytes, and a page
-            // starts a DRAM line), then the entries list (a word each), then the counts and offsets
+            // starts a DRAM line), then the entries list (a word each), then two EXPERTS-word tables
             cb_reserve_back(CT::scr_cb, 1);
             const uint32_t scr = get_write_ptr(CT::scr_cb);
             for (uint32_t r = 0; r < rows; ++r) {

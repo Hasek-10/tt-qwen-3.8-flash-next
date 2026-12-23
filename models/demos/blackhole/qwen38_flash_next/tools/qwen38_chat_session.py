@@ -70,6 +70,7 @@ test drives the session with a scripted chain.
 from __future__ import annotations
 
 import contextlib
+import os
 import itertools
 import json
 import time
@@ -2837,6 +2838,7 @@ class Qwen38TracedChain:
             mtp=None if self.mtp is None else self.mtp.chunk_extension,
             slab_state=self.slab_state,
             slab_trace_id=self.slab_trace_id,
+            prefix_traces=getattr(self, "prefix_traces", None),
             long_mtp=None if self.mtp is None else self.mtp.long_chunk_extension,
             tail_slabs=self.tail_slabs,
             **({} if event_rows is None else {"event_rows": event_rows}),
@@ -3600,7 +3602,14 @@ class Qwen38TracedChain:
             synchronize()
             marker("after-chat-mtp-warm-pass")
 
-        for warm_slab_state in ([] if slab_state is None else [slab_state]) + tail_slab_states:
+        from models.demos.blackhole.qwen38_flash_next.ttnn.qsa import SLAB_SCORE_LIMIT
+
+        chain.prefix_traces = {}
+        widths = ()
+        if persistent is not None and slab_rows and os.getenv("QWEN38_PREFIX_TRACES") == "1":
+            widths = tuple(n for n in (16384, 65536, 131072) if n < model.allocated_context)
+        forms = [(form, None) for form in ([] if slab_state is None else [slab_state]) + tail_slab_states]
+        for warm_slab_state, limit in forms + [(slab_state, n) for n in widths]:
             # One eager slab of each form from the reset state: its programs compile here, before the miss guard.
             warm_rows = warm_slab_state.rows
             form = "slab" if warm_rows == slab_rows else f"tail-slab-{warm_rows}"
@@ -3618,7 +3627,11 @@ class Qwen38TracedChain:
                 slab_extension.reset_chunk()
                 slab_extension.write_slab_tokens(model, [*warm_slab_tokens[1:], warm_slab_tokens[0]])
             synchronize()
-            model.forward_prefill_chunk_generic(warm_slab_state, state, mtp=slab_extension)
+            token = SLAB_SCORE_LIMIT.set(limit)
+            try:
+                model.forward_prefill_chunk_generic(warm_slab_state, state, mtp=slab_extension)
+            finally:
+                SLAB_SCORE_LIMIT.reset(token)
             synchronize()
             actual = state.position.read()
             if actual != warm_rows:
@@ -3885,6 +3898,15 @@ class Qwen38TracedChain:
                 cq_id=0,
                 mtp=None if chain_mtp is None else chain_mtp.long_chunk_extension,
             )
+            for limit in widths:
+                token = SLAB_SCORE_LIMIT.set(limit)
+                try:
+                    chain.prefix_traces[limit] = model.capture_prefill_chunk(
+                        slab_state, state, cq_id=0, mtp=None,
+                        guard=lambda label: resident_decode.forbid_trace_body_host_io_and_sync(phase=f"prefix {label}"),
+                    )
+                finally:
+                    SLAB_SCORE_LIMIT.reset(token)
             chain.slab_capture_ms = (clock_ns() - slab_capture_started_ns) / 1e6
             synchronize()
             marker("after-chat-slab-capture")
@@ -4074,6 +4096,7 @@ class Qwen38TracedChain:
                 for trace_id in (self.chunk_trace_id, self.long_chunk_trace_id, self.slab_trace_id)
                 if trace_id is not None
             ]
+            + list(getattr(self, "prefix_traces", {}).values())
             + list(getattr(self, "handoff_traces", {}).values())
             + [trace_id for _, trace_id in self.tail_slabs]
             + [trace_id for chain_mtp in self.drafting_chains() for trace_id in chain_mtp.captured_trace_ids()]
@@ -4095,6 +4118,7 @@ class Qwen38TracedChain:
             self.built_target.model.finish_prefill = self.eager_finish
             self.handoff_traces.clear()
             ttnn.deallocate(self.handoff_select)
+        self.prefix_traces = {}
         self.head_trace_ids.clear()
         self.tail_trace_ids.clear()
         self.chunk_trace_id = None

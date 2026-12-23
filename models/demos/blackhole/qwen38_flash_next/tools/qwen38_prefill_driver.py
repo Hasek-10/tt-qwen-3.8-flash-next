@@ -121,6 +121,11 @@ class Qwen38PrefillResult:
     stopped: str | None = None  # the should_stop reason that ended the prefill after the chunks already replayed
 
 
+def slab_trace_for_end(traces, full_trace, end_position: int):
+    """Smallest window covering the slab's exclusive absolute end, including restored history."""
+    return next((traces[n] for n in sorted(traces) if end_position <= n), full_trace)
+
+
 class Qwen38ChunkPrefill:
     """One prompt's chunked prefill on a chain whose chunk traces are captured (see the module docstring)."""
 
@@ -143,6 +148,7 @@ class Qwen38ChunkPrefill:
         mtp: Any = None,
         slab_state: Any | None = None,
         slab_trace_id: Any | None = None,
+        prefix_traces: dict[int, int] | None = None,
         long_mtp: Any = None,
         tail_slabs: Sequence[tuple[Any, Any | None]] = (),
     ) -> None:
@@ -195,6 +201,7 @@ class Qwen38ChunkPrefill:
         self.long_chunk_trace_id = long_chunk_trace_id
         self.slab_state = slab_state
         self.slab_trace_id = slab_trace_id
+        self.prefix_traces = dict(prefix_traces or {})
         self.slab_rows = 0 if slab_state is None else int(slab_state.rows)
         # Largest first: the remainder after the full slabs takes each tail form as often as it fits.
         self.tail_slabs = tuple(sorted(tail_slabs, key=lambda form: -int(form[0].rows)))
@@ -418,6 +425,7 @@ class Qwen38ChunkPrefill:
                 for trace_id in (
                     (self.chunk_trace_id,)
                     + ((self.long_chunk_trace_id,) if long_chunks or slabs or tail_states else ())
+                    + tuple(self.prefix_traces.values())
                     + tuple({self.slab_traces[int(entry[0].rows)] for entry in plan if entry[1] == "slab"})
                 ):
                     if trace_id is not None:
@@ -486,6 +494,11 @@ class Qwen38ChunkPrefill:
                         )
                 replay_started_ns = time.perf_counter_ns()
                 if kind == "slab":
+                    if self.prefix_traces and chunk_state is self.slab_state:
+                        end_position = position + start + int(chunk_state.rows)
+                        self.slab_traces[self.slab_rows] = slab_trace_for_end(
+                            self.prefix_traces, self.slab_trace_id, end_position
+                        )
                     slab_prepare_ms.append(prepare_ns / 1_000_000)
                     slab_upload_ms.append((replay_started_ns - upload_started_ns) / 1_000_000)
                 if time_each_chunk:
