@@ -42,7 +42,7 @@ PREFILL_MODE = "teacher_forced"
 WATCHED_STEPS = 16
 EXPECTED_STEP_SECONDS = 0.0102
 VISION_OFF = (
-    "this persistent server is configured for text only. To enable images set QWEN38_PERSISTENT_VISION=1 "
+    "this --persistent-decode server is configured for text only. To enable images set QWEN38_PERSISTENT_VISION=1 "
     "with --prefill-mode chunked and restart the server"
 )
 
