@@ -159,8 +159,8 @@ def combine_rows(moe, full_hidden, routing, banks, observe) -> Any:
     state = _STATE.get("prefill")
     if state is None:
         raise RuntimeError("the persistent prefill is not installed")
-    if moe.slab or moe.routed_calls != 1:
-        raise RuntimeError("the persistent prefill runs the plain chunk forms only (no slab, one routed call)")
+    if moe.routed_calls != 1:
+        raise RuntimeError("the persistent prefill requires one routed call")
     rows = int(moe.rows)
     observe("before-routed-dispatch")
     sparse_input = ttnn.to_layout(full_hidden, ttnn.ROW_MAJOR_LAYOUT, memory_config=ttnn.DRAM_MEMORY_CONFIG)
@@ -202,6 +202,18 @@ def routed_partial(moe, full_hidden, routing, packed_w0_w1, packed_w2, *, phase_
     rows = int(moe.rows)
     _dealloc = getattr(moe_module, "_deallocate")
     observe("before-selective-reduce")
+    if moe.slab:
+        # Use the ordinary slab reduction with all slots owned on every chip.
+        # The original instance owns its tensors and must retain its mappings.
+        import copy
+
+        reducer = copy.copy(moe)
+        reducer.expert_mapping = state.mapping
+        if getattr(moe, "slab_combine_fused", False):
+            if state.owner is None:
+                state.owner = tp_owner_rows(moe.mesh_device)
+            reducer.expert_owner = state.owner
+        return reducer._weighted_reduce_slab_blocks(combine, full_hidden, routing, observe)
     if rows == moe_module.LONG_PREFILL_CHUNK_ROWS:
         combine_flat = ttnn.to_layout(ttnn.reshape(combine, (moe_module.TOP_K * rows, moe_module.HIDDEN_SIZE)), ttnn.TILE_LAYOUT,
                                       memory_config=ttnn.L1_MEMORY_CONFIG, pad_value=0.0)
@@ -588,3 +600,48 @@ def uninstall(model: Any) -> None:
     for i, layer in enumerate(getattr(model, "layers", ())):
         if i in state.originals["streamers"]:
             layer.expert_streamer = state.originals["streamers"][i]
+
+def prepare_handoffs(chain):
+    """Trace the 48 layer copies for aligned persistent prompts. Position stays dynamic."""
+    if os.environ.get("QWEN38_TRACE_HANDOFF") != "1":
+        return
+    import ttnn
+    from models.demos.blackhole.qwen38_flash_next.ttnn import qsa
+    from models.demos.blackhole.qwen38_flash_next.ttnn.contracts import replicate_tensor_2d_mesh_mapper
+
+    mesh = chain.mesh
+    # No open four-row block, hence the raw-key selector is always zero.
+    chain.handoff_select = ttnn.from_torch(
+        qsa.chunk_handoff_ring_select_rows(32), dtype=ttnn.bfloat16, layout=ttnn.TILE_LAYOUT, device=mesh,
+        memory_config=ttnn.DRAM_MEMORY_CONFIG, mesh_mapper=replicate_tensor_2d_mesh_mapper(mesh),
+    )
+
+
+def capture_handoffs(chain, model, state, chunk):
+    if not hasattr(chain, "handoff_select"):
+        return
+    import ttnn
+
+    mesh = chain.mesh
+    chain.eager_finish = model.finish_prefill
+    chain.handoff_traces = {}
+    for position in (32, 28):
+        with ttnn.corruptible_allocation_scope(mesh):
+            trace = ttnn.begin_trace_capture(mesh, cq_id=0)
+            try:
+                for layer, generic, carry in zip(model.layers, state.layers, chunk.layers):
+                    layer.finish_chunk_state_inplace(
+                        carry, generic, prefilled=position, qsa_ring_select=chain.handoff_select
+                    )
+            finally:
+                ttnn.end_trace_capture(mesh, trace, cq_id=0)
+        chain.handoff_traces[position % 32 != 0] = trace
+
+    def finish(generic, carry, prefilled, *, rope_shift=0):
+        if generic is not state or carry is not chunk or prefilled % 4:
+            return chain.eager_finish(generic, carry, prefilled, rope_shift=rope_shift)
+        model.set_generic_position(state, prefilled, rope_shift=rope_shift)
+        ttnn._ttnn_execute_trace(mesh, chain.handoff_traces[prefilled % 32 != 0], cq_id=0, blocking=False)
+        model.write_chunk_accepted(chunk, 31)
+
+    model.finish_prefill = finish

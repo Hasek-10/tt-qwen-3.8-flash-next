@@ -39,8 +39,9 @@
 #                           against it and restarts in seconds; docs/QUIETBOX2.md)
 #   --persistent-decode     decode through the persistent launches (persistent/README.md): the model is built without
 #                           the resident expert pairs and the launches are installed before the warm pass; a test
-#                           build (persistent/SERVING.md), off by default.  Text only, one request at a time, every
-#                           prompt token through the decode step: it refuses --mtp, --prefill-slab, --snapshot-cache-gb,
+#                           build (persistent/SERVING.md), off by default.  One request at a time, every
+#                           prompt token through the decode step by default. To use --prefill-slab see persistent/serving/AGENT_CACHE.md.
+#                           It refuses --mtp, --snapshot-cache-gb,
 #                           --lanes, --device-socket and --bf4-corpus; the prefill is the decode step unless --prefill-mode chunked
 #   --stall-seconds N       a request with no completed device step for N seconds ends the server with exit 1 so a
 #                           supervisor restarts it (default 300; every decode step, prefill event and admission from
@@ -158,7 +159,7 @@ if [[ -n "$persistent_decode" ]]; then
     # The persistent launches stream their own expert layout, so the process holds no resident experts: everything that
     # runs today's MoE on them is refused here by name (the server refuses the same).
     [[ -z "$mtp" ]] || die "--persistent-decode decodes one row a step: it does not combine with --mtp"
-    [[ -z "$prefill_slab" ]] || die "--persistent-decode runs the prefill in chunks on the launches' banks, not in slabs: it does not combine with --prefill-slab"
+    [[ -z "$prefill_slab" || "${QWEN38_PERSISTENT_SLAB:-0}" = 1 ]] || die "--persistent-decode requires QWEN38_PERSISTENT_SLAB=1 with --prefill-slab"
     [[ -z "$snapshot_cache_gb" ]] || die "--persistent-decode does not combine with --snapshot-cache-gb (its snapshots are the slab prefill's)"
     [[ -z "$lanes" && -z "$device_socket" ]] || die "--persistent-decode serves one request at a time: it does not combine with --lanes or --device-socket"
     [[ -z "$bf4_corpus" ]] || die "--persistent-decode reads the production BF4 cache: it does not combine with --bf4-corpus"
@@ -277,6 +278,9 @@ if [[ -n "$prefill_slab" ]]; then
     [[ "$prefill_slab" =~ ^[0-9]+$ && $((prefill_slab % 128)) == 0 && "$prefill_slab" -ge 256 && "$prefill_slab" -le 4096 ]] \
         || die "--prefill-slab takes a multiple of 128 in 256..4096, got $prefill_slab"
     args+=(--prefill-slab "$prefill_slab")
+    if [[ -n "$persistent_decode" && -n "${QWEN38_PERSISTENT_TAIL_SLABS:-}" ]]; then
+        args+=(--prefill-tail-slabs "$QWEN38_PERSISTENT_TAIL_SLABS")
+    fi
 fi
 [[ -z "$sampling" ]] || args+=(--sampling)
 [[ "$stall_seconds" == 0 ]] || args+=(--stall-seconds "$stall_seconds")

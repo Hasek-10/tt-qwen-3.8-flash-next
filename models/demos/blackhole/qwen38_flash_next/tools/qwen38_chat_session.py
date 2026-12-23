@@ -1710,7 +1710,7 @@ class Qwen38ChatSession:
     # -- the multi-snapshot cache (exact resumes; tools/qwen38_snapshot_cache.py) -----------------------------
 
     def _switch_text_prefix(self, ids):
-        """Spill only on a miss. PLE and recurring state belong to the aligned prompt, not the reply."""
+        """Spill only on a miss. PLE and recurrent state belong to the aligned prompt, not the reply."""
         cache = self.agent_cache
         snap = self.snapshot
         info = {}
@@ -1718,9 +1718,9 @@ class Qwen38ChatSession:
                 and self.persistent.restorable(len(snap.ids)) and len(self.committed) > len(snap.ids)
                 and tuple(self.committed[:len(snap.ids)]) == snap.ids):
             n = len(snap.ids)
-            kind, existing = cache.plan(self.committed)
+            _, existing = cache.plan(self.committed)
             if existing is None or existing.position < n:
-                key = tuple(self.committed[:n+1])
+                key = tuple(self.committed[: n + 1])
                 self._restore_prompt_snapshot()
                 _, info = cache.save(key, n, snap.ple_context)
         # A spill can evict an old record. Only use records still owned by the cache.
@@ -1731,7 +1731,13 @@ class Qwen38ChatSession:
         n = record.position
         if kind != "host" or not self.persistent.restorable(n):
             raise Qwen38ChatChainError("invalid persistent prefix cache record")
-        self.reset()
+        # The pager writes every state tensor needed below n. The first suffix token
+        # overwrites the input row, and set_restored_position resets rotary and phases.
+        self.snapshot = None
+        self.committed_vision = ()
+        self.last_finish = None
+        self.row_unconsumed = False
+        self.row_token = None
         seconds = cache.restore(record)
         self.chain.set_restored_position(n)
         self.committed = list(record.key[:-1])
@@ -3669,6 +3675,9 @@ class Qwen38TracedChain:
             actual = state.position.read()
             if actual != CHUNK_ROWS - 1:
                 raise Qwen38ChatChainError(f"warm hand-off position counter {actual} vs expected {CHUNK_ROWS - 1}")
+            if persistent is not None:
+                from models.demos.blackhole.qwen38_flash_next.persistent.serving import prefill as persistent_prefill
+                persistent_prefill.prepare_handoffs(chain)
             marker("after-chat-chunk-warm-pass")
 
         # The snapshot round trip (its copy programs compile here; the raw-key ring copy has no other warm form):
@@ -3901,6 +3910,9 @@ class Qwen38TracedChain:
             synchronize()
             chain.tail_slab_trace_bytes_per_bank = dram_allocated_per_bank() - dram_after_slab_capture
             marker("after-chat-tail-slab-capture")
+        if persistent is not None and chunked_prefill:
+            from models.demos.blackhole.qwen38_flash_next.persistent.serving import prefill as persistent_prefill
+            persistent_prefill.capture_handoffs(chain, model, state, chunk_state)
         # Every prefill chunk trace is booked before the MTP captures: the MTP traces term of the growth record is what
         # the verify / commit / draft captures add after the last prefill capture (the 128-row trace, MTP rows
         # included, is its own term, as the 32-row chunk trace with the extension's rows always was).
@@ -4062,6 +4074,7 @@ class Qwen38TracedChain:
                 for trace_id in (self.chunk_trace_id, self.long_chunk_trace_id, self.slab_trace_id)
                 if trace_id is not None
             ]
+            + list(getattr(self, "handoff_traces", {}).values())
             + [trace_id for _, trace_id in self.tail_slabs]
             + [trace_id for chain_mtp in self.drafting_chains() for trace_id in chain_mtp.captured_trace_ids()]
         )
@@ -4078,6 +4091,10 @@ class Qwen38TracedChain:
             self.misses_forbidden = False
         for trace_id in self.trace_ids():
             ttnn.release_trace(mesh, trace_id)
+        if getattr(self, "handoff_traces", None):
+            self.built_target.model.finish_prefill = self.eager_finish
+            self.handoff_traces.clear()
+            ttnn.deallocate(self.handoff_select)
         self.head_trace_ids.clear()
         self.tail_trace_ids.clear()
         self.chunk_trace_id = None

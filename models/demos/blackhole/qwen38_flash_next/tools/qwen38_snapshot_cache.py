@@ -293,6 +293,7 @@ __all__ = [
     "DEFAULT_MAX_RECORDS",
     "GIB",
     "PLAN_KINDS",
+    "PersistentTextCache",
     "Qwen38SnapshotCache",
     "Qwen38SnapshotRecord",
     "common_prefix",

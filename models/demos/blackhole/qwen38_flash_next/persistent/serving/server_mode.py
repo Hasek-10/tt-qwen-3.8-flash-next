@@ -12,8 +12,8 @@ production's code asks one object instead of testing flags in many places:
   remaining programs fit in L1 beside the launches;
 - ``ple_host_row`` is the host tensor a token's PLE row is written as (the installed PLE upload decides its form);
 - ``restorable`` says where a prompt-end snapshot may be restored;
-- ``apply_mode_limits`` refuses or turns off what the mode cannot serve (SERVING.md section 5): MTP, prefill slabs, the
-  snapshot cache, lanes and vision; it reports the chunked prefill on the launches' banks when it is asked for;
+- ``apply_mode_limits`` refuses or turns off what the mode cannot serve (SERVING.md section 5): MTP, unsupported slabs, the
+  exact snapshot cache, lanes and vision; it reports the chunked prefill on the launches' banks when it is asked for;
 - ``start_watchdog`` puts the step watchdog of ``lifecycle`` around the chain's device calls, and ``health`` is what
   ``/health`` adds in the mode (SERVING.md section 7).
 
@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import contextlib
 import dataclasses
+import os
 from typing import Any, Callable
 
 from . import install as install_module
@@ -62,16 +63,20 @@ def apply_mode_limits(args: Any) -> list[str]:
     launches' banks (``serving/prefill.py``), which is reported.
 
     Every limit has the same root: the launches stream the quarter-expert layout, so the process holds no resident
-    experts, and today's MoE, which the MTP layer, the lane chain, the verify rows and the prefill slabs run, has nothing
-    to read."""
+    experts, and today's MoE, which the MTP layer, the lane chain and the verify rows run, has nothing
+    to read. Opt-in one-call slabs use the persistent quarter-expert banks instead."""
 
     refused = []
     if getattr(args, "mtp", None) is not None:
         refused.append("--mtp: the launches decode one row a step, and the MTP layer and its verify rows run today's MoE "
                        "on the resident experts")
-    if getattr(args, "prefill_slab", None) is not None or getattr(args, "prefill_tail_slabs", ()):
-        refused.append("--prefill-slab / --prefill-tail-slabs: a slab is a form of the chunked prefill, which runs today's "
-                       "MoE on the resident experts")
+    slab = getattr(args, "prefill_slab", None)
+    if slab is not None or getattr(args, "prefill_tail_slabs", ()):
+        if (os.getenv("QWEN38_PERSISTENT_SLAB") != "1" or slab not in (512, 1024, 2048)
+                or any(n not in (512, 1024) or n >= slab for n in getattr(args, "prefill_tail_slabs", ()))
+                or getattr(args, "prefill_mode", None) != "chunked"
+                or os.getenv("QWEN38_MOE_SLAB_ONE_CALL", "1") != "1"):
+            refused.append("--prefill-slab / --prefill-tail-slabs: requires a supported persistent one-call slab")
     if getattr(args, "snapshot_cache_gb", 0) or getattr(args, "snapshot_cache_reserve_gb", 0):
         refused.append("--snapshot-cache-gb / --snapshot-cache-reserve-gb: its snapshots sit on the slab boundaries of the "
                        "chunked prefill, and they do not hold the QSA launch's open-block keys")
