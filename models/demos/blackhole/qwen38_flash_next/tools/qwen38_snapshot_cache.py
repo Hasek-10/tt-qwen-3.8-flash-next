@@ -300,3 +300,11 @@ __all__ = [
     "save_position",
     "shared_chunks",
 ]
+
+
+class PersistentTextCache(Qwen38SnapshotCache):
+    """Closed QSA blocks only. Two matching prefixes can have different chunk histories."""
+
+    def donor(self, ids, position):
+        # A forced tail and a fresh chunk can differ by rounding. Keep each record self-contained.
+        return None, 0

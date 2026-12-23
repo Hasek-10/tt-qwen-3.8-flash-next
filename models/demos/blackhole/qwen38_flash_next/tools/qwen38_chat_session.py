@@ -1060,6 +1060,7 @@ class Qwen38ChatSession:
         # The multi-snapshot cache (the server sets it after the open; None: the reuse paths above).  Its snapshots sit
         # on the slab boundaries of the chain's prefill slab.
         self.snapshot_cache: snapshot_cache_module.Qwen38SnapshotCache | None = None
+        self.agent_cache = None
         self.slab_rows: int | None = getattr(getattr(chain, "slab_state", None), "rows", None)
         self.committed: list[int] = []
         self.ple_context: tuple[int, int] | None = None
@@ -1708,6 +1709,36 @@ class Qwen38ChatSession:
 
     # -- the multi-snapshot cache (exact resumes; tools/qwen38_snapshot_cache.py) -----------------------------
 
+    def _switch_text_prefix(self, ids):
+        """Spill only on a miss. PLE and recurring state belong to the aligned prompt, not the reply."""
+        cache = self.agent_cache
+        snap = self.snapshot
+        info = {}
+        if (snap is not None and not snap.vision and len(snap.ids) >= 512
+                and self.persistent.restorable(len(snap.ids)) and len(self.committed) > len(snap.ids)
+                and tuple(self.committed[:len(snap.ids)]) == snap.ids):
+            n = len(snap.ids)
+            kind, existing = cache.plan(self.committed)
+            if existing is None or existing.position < n:
+                key = tuple(self.committed[:n+1])
+                self._restore_prompt_snapshot()
+                _, info = cache.save(key, n, snap.ple_context)
+        # A spill can evict an old record. Only use records still owned by the cache.
+        kind, record = cache.plan(ids)
+        if record is None:
+            cache.note("reset", None)
+            return 0, "reset", dict(info, plan="reset")
+        n = record.position
+        if kind != "host" or not self.persistent.restorable(n):
+            raise Qwen38ChatChainError("invalid persistent prefix cache record")
+        self.reset()
+        seconds = cache.restore(record)
+        self.chain.set_restored_position(n)
+        self.committed = list(record.key[:-1])
+        self.ple_context = record.ple_context
+        cache.note(kind, record)
+        return n, "host", dict(info, plan=kind, restored_position=n, restore_seconds=seconds)
+
     def _exact_plan(
         self, token_ids: Sequence[int], vision: Any, mode: str
     ) -> tuple[str, snapshot_cache_module.Qwen38SnapshotRecord | None]:
@@ -1891,6 +1922,9 @@ class Qwen38ChatSession:
             common = 0 if cache_record is None else cache_record.position
         else:
             common, reuse = self.reusable_prefix(token_ids, spans)
+        agent_cache = self.agent_cache is not None
+        if agent_cache and not use_snapshot_cache:
+            common, reuse = 0, "reset"
         if common and vision is not None:
             # The extension's tokens that the 1-row body would take (the alignment steps of a chunked extension, or
             # the whole forced tail of a short one) must be text: image pads never take 1-row steps.
@@ -1922,9 +1956,13 @@ class Qwen38ChatSession:
         try:
             self.row_token = None
             self.device_accept_records = []
+            if agent_cache and use_snapshot_cache and reuse == "reset" and vision is None and mode == "chunked":
+                common, reuse, cache_account = self._switch_text_prefix(token_ids)
+                if reuse == "host":
+                    restored_schedule = "forced-tail"
             if reuse == "snapshot":
                 self._restore_prompt_snapshot()
-            elif reuse in ("device", "host"):
+            elif exact and reuse in ("device", "host"):
                 cache_account["restore_seconds"] = round(self._exact_restore(reuse, cache_record), 4)
             elif reuse == "reset":
                 self.reset()  # drops the snapshot record too: the caches below its position are rewritten from row 0
@@ -1950,7 +1988,8 @@ class Qwen38ChatSession:
             # steps; the last one is the first decode replay and is always teacher-forced inside the guard.  The
             # prompt-end snapshot is taken before that last token: after the hand-off, or inside the forced prefill.
             # (The cache's snapshots replace the prompt-end one: its device buffers hold the cache's device record.)
-            before_last: Callable[[], None] | None = None if exact else capture
+            skip_capture = exact or (agent_cache and not use_snapshot_cache)
+            before_last: Callable[[], None] | None = None if skip_capture else capture
             # The prompt's images are the committed ones from here (the snapshot records them with the ids): the
             # spans below ``common`` are the committed prefix's own, the rest this prefill's.
             self.committed_vision = spans
@@ -1983,7 +2022,7 @@ class Qwen38ChatSession:
                 chunked = self._prefill_chunked(suffix[:cut], suffix[cut], should_stop, prefill_vision)
                 suffix = suffix[cut:]
                 before_last = None
-                if chunked.stopped is None and not exact:
+                if chunked.stopped is None and not skip_capture:
                     capture()
             # A stop inside the chunk driver ended the request at its hand-off: nothing more runs on the device.
             chunk_stopped = chunked is not None and chunked.stopped is not None
@@ -2090,7 +2129,7 @@ class Qwen38ChatSession:
             prompt_tokens=len(token_ids),
             prefix_reused=common,
             reset=reuse == "reset",
-            restored=reuse == "snapshot",
+            restored=reuse == "snapshot" or (agent_cache and reuse == "host"),
             snapshot_schedule=restored_schedule,
             snapshot_captured=(
                 None if self.snapshot is None or self.snapshot is snapshot_before else self.snapshot.schedule

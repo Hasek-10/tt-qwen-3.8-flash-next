@@ -1079,6 +1079,7 @@ class Qwen38ChatHandler(http.server.BaseHTTPRequestHandler):
                     "lanes": None if self.server.lanes is None else self.server.lanes.status(),
                     "vision": None if self.server.vision is None else _vision_health(self.server.vision),
                     "snapshot_cache": None if session.snapshot_cache is None else session.snapshot_cache.status(),
+                    "agent_cache": session.agent_cache.status() if getattr(session, "agent_cache", None) else None,
                     "current_request": self.server.current_request(),
                     "committed_tokens": len(session.committed),
                     "requests_served": session.requests_served,
@@ -3318,11 +3319,17 @@ def main() -> int:
             "store": None,
             "reserve_bytes": int(args.snapshot_cache_reserve_gb * snapshot_cache_module.GIB),
         }
-        if args.snapshot_cache_gb:
+        agent_gib = int(os.environ.get("QWEN38_AGENT_CACHE_GIB", "0"))
+        if agent_gib and not (persistent_mode is not None and args.prefill_mode == "chunked"
+                              and not args.snapshot_cache_gb and 1 <= agent_gib <= SNAPSHOT_CACHE_GB_MAX):
+            raise SystemExit("QWEN38_AGENT_CACHE_GIB requires persistent chunked prefill and a valid host budget")
+        if args.snapshot_cache_gb or agent_gib:
 
             def snapshot_warm_hook(opened_chain) -> None:
                 # The multi-snapshot cache's device half before any capture (its pack buffers are allocated here and
                 # its slice / write programs compile here, under the open miss guard), ahead of the tower's residency.
+                if agent_gib:
+                    summary["snapshot_cache"] = {"capacity_bytes": agent_gib * snapshot_cache_module.GIB}
                 summary["snapshot_cache"]["prepare"] = prepare_snapshot_store(opened_chain, snapshot_state)
 
             warm_hook = compose_warm_hooks(warm_hook, snapshot_warm_hook)
@@ -3400,7 +3407,11 @@ def main() -> int:
             )
         session = Qwen38ChatSession(chain, template, prefill_mode=args.prefill_mode)
         marker("chat-session-made")
-        if snapshot_state["store"] is not None:
+        if agent_gib:
+            session.agent_cache = snapshot_cache_module.PersistentTextCache(
+                snapshot_state["store"], capacity_bytes=agent_gib * snapshot_cache_module.GIB, slab_rows=4,
+            )
+        elif snapshot_state["store"] is not None:
             session.snapshot_cache = snapshot_cache_module.Qwen38SnapshotCache(
                 snapshot_state["store"],
                 capacity_bytes=summary["snapshot_cache"]["capacity_bytes"],
