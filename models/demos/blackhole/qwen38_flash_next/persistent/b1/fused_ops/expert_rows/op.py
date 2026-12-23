@@ -58,7 +58,7 @@ def idx_bytes(rows: int) -> int:
 
 
 def scratch_bytes(rows: int) -> int:
-    return ((idx_bytes(rows) + 63) // 64) * 64 + rows * TOP_K * 4 + 64
+    return ((idx_bytes(rows) + 63) // 64) * 64 + rows * TOP_K * 4 + 2 * EXPERTS * 4 + 64
 
 
 def check(x, indices, banks, out, rows: int):
@@ -102,7 +102,7 @@ def program(x, indices, banks, out, rows: int, cores) -> ttnn.MeshProgramDescrip
         fp.cb_descriptor(i.scr, ttnn.uint32, scratch_bytes(rows), 1, cs),
     ]
     named = {
-        "ncrisc": {"xr_cb": i.xr, "w_cb": i.w, "ctlc_cb": i.ctlc, "ctlw_cb": i.ctlw, "scr_cb": i.scr, "idx_bytes": idx_bytes(rows)},
+        "ncrisc": {"xr_cb": i.xr, "w_cb": i.w, "ctlc_cb": i.ctlc, "ctlw_cb": i.ctlw, "scr_cb": i.scr, "idx_bytes": idx_bytes(rows), "balanced_groups": 1},
         "brisc": {"yr_cb": i.yr, "ctlw_cb": i.ctlw},
         "trisc": {"xr_cb": i.xr, "xt_cb": i.xt, "w_cb": i.w, "h_cb": i.h, "act_cb": i.act, "yr_cb": i.yr, "ctlc_cb": i.ctlc},
     }

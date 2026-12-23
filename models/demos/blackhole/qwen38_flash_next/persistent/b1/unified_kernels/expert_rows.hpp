@@ -96,31 +96,31 @@ struct ExpertRows {
             invalidate_l1_cache();
             volatile tt_l1_ptr uint16_t* ids = reinterpret_cast<volatile tt_l1_ptr uint16_t*>(scr);
             volatile tt_l1_ptr uint32_t* entries = reinterpret_cast<volatile tt_l1_ptr uint32_t*>(scr + ((CT::idx_bytes + 63) & ~63u));
-            uint32_t count[MAX_LOCAL], start[MAX_LOCAL], fill[MAX_LOCAL];
-            const uint32_t local = (EXPERTS - c + cores - 1) / cores;  // experts c, c + C, ..
-            for (uint32_t m = 0; m < local; ++m) {
-                count[m] = 0;
-            }
-            const uint32_t n_ids = rows * TOP_K;
-            for (uint32_t i = 0; i < n_ids; ++i) {
-                const uint32_t e = ids[(i / TOP_K) * (IDX_SLOT / 2) + i % TOP_K];
-                if (e % cores == c) {
-                    ++count[e / cores];
+            // A slab can put almost every row on the same ten experts. Assign whole
+            // 32-row matmuls round-robin, preserving each expert's original row order.
+            // The two scans use only local L1. No core needs a device-wide barrier.
+            auto* count = entries + rows * TOP_K;
+            auto* cursor = count + EXPERTS;
+            for (uint32_t e = 0; e < EXPERTS; ++e) count[e] = 0;
+            for (uint32_t r = 0; r < rows; ++r) {
+                for (uint32_t k = 0; k < TOP_K; ++k) {
+                    ++count[ids[r * (IDX_SLOT / 2) + k]];
                 }
             }
-            uint32_t groups = 0, at = 0;
-            for (uint32_t m = 0; m < local; ++m) {
-                start[m] = fill[m] = at;
-                at += count[m];
-                groups += (count[m] + GROUP - 1) / GROUP;
+            uint32_t total = 0, at = 0;
+            for (uint32_t e = 0; e < EXPERTS; ++e) {
+                const uint32_t n = count[e];
+                cursor[e] = at;
+                at += n;
+                total += (n + GROUP - 1) / GROUP;
             }
-            for (uint32_t i = 0; i < n_ids; ++i) {
-                const uint32_t e = ids[(i / TOP_K) * (IDX_SLOT / 2) + i % TOP_K];
-                if (e % cores == c) {
-                    const uint32_t r = i / TOP_K, k = i - r * TOP_K;
-                    entries[fill[e / cores]++] = r | (k << 16);
+            for (uint32_t r = 0; r < rows; ++r) {
+                for (uint32_t k = 0; k < TOP_K; ++k) {
+                    const uint32_t e = ids[r * (IDX_SLOT / 2) + k];
+                    entries[cursor[e]++] = r | (k << 16);
                 }
             }
+            const uint32_t groups = (total + cores - 1 - c) / cores;
             // the group count to the compute and to the writer
             cb_reserve_back(CT::ctlc_cb, 1);
             *reinterpret_cast<volatile tt_l1_ptr uint32_t*>(get_write_ptr(CT::ctlc_cb)) = groups;
@@ -129,11 +129,16 @@ struct ExpertRows {
             *reinterpret_cast<volatile tt_l1_ptr uint32_t*>(get_write_ptr(CT::ctlw_cb)) = groups;
             cb_push_back(CT::ctlw_cb, 1);
 
-            for (uint32_t m = 0; m < local; ++m) {
-                const uint32_t e = c + cores * m;
-                for (uint32_t g0 = 0; g0 < count[m]; g0 += GROUP) {
-                    const uint32_t valid = count[m] - g0 < GROUP ? count[m] - g0 : GROUP;
-                    const uint32_t first = start[m] + g0;
+            uint32_t next = c;
+            for (uint32_t e = 0; e < EXPERTS; ++e) {
+                const uint32_t n = count[e];
+                const uint32_t tiles = (n + GROUP - 1) / GROUP;
+                const uint32_t begin = next;
+                while (next < tiles) next += cores;
+                next -= tiles;
+                for (uint32_t g0 = begin * GROUP; g0 < n; g0 += cores * GROUP) {
+                    const uint32_t valid = n - g0 < GROUP ? n - g0 : GROUP;
+                    const uint32_t first = cursor[e] - n + g0;
                     // the writer's page: the expert, the valid rows, their (row, slot) entries
                     cb_reserve_back(CT::ctlw_cb, 1);
                     volatile tt_l1_ptr uint32_t* ctl = reinterpret_cast<volatile tt_l1_ptr uint32_t*>(get_write_ptr(CT::ctlw_cb));
