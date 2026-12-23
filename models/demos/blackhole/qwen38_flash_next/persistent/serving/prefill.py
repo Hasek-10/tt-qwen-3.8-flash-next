@@ -35,6 +35,7 @@ from __future__ import annotations
 
 import contextlib
 import dataclasses
+import os
 from typing import Any, Callable
 
 BLOCK = 4  # QSA tokens a block
@@ -302,6 +303,45 @@ def hub_layout(rows: list, address: int, size: int) -> str | None:
     return None
 
 
+def reset_program(step):
+    """Compile QsaStep.reset() into per-core zero spans and word runs."""
+    import numpy as np
+    import ttnn
+    from models.demos.blackhole.qwen38_flash_next.persistent import bench, qstep
+    from models.demos.blackhole.qwen38_flash_next.persistent.switch_image import constant_runs
+    from models.demos.blackhole.qwen38_flash_next.ttnn.fused import program as fp
+
+    geo = step.geo
+    cores = [geo.ctrl, *geo.streamers]
+    images = {geo.ctrl_noc: np.zeros(qstep.QH["REGION"], np.uint8)}
+    images.update({geo.noc[c]: np.zeros(qstep.QC["REGION"], np.uint8) for c in geo.streamers})
+
+    def write(d, noc, addr, data):
+        if d != geo.device_ids[0] or (noc == geo.ctrl_noc and addr in step.sem_addrs):
+            return
+        offset = addr - step.base
+        image = images[noc]
+        if offset < 0 or offset + len(data) > image.size:
+            raise ValueError("prefill reset outside the QSA scratch area")
+        image[offset:offset + len(data)] = np.frombuffer(data, np.uint8)
+
+    step.reset(writer=write)
+    args = []
+    for core in cores:
+        image = images[geo.noc[core]]
+        runs = [(step.base + 4*i, n, val) for i, n, val in constant_runs(image)]
+        if core == geo.ctrl:
+            runs.extend((addr, 1, 0) for addr in step.sem_addrs)
+        args.append((ttnn.CoreCoord(*core), [step.base, image.size, len(runs), *(v for r in runs for v in r)]))
+    size = max(len(rt) for _, rt in args)
+    if size > 240:
+        raise ValueError("prefill reset exceeds the runtime argument budget")
+    for _, rt in args:
+        rt.extend([0] * (size - len(rt)))
+    kernel = fp.writer_kernel(f"{bench.KDIR}/prefill_reset.cpp", bench.crs(cores), [size], args)
+    return fp.program_descriptor([kernel])
+
+
 class HubRoom:
     """The hub's L1 region freed around a chunk body's eager run or capture (``freed``), and its contents kept across chunk
     replays (``kept``).  ``one``: the route launches (``OneShot``; ``one.hub_t`` is replaced by the region allocated again);
@@ -313,19 +353,33 @@ class HubRoom:
         self.released = False
         self.frees = 0
         self.keeps = 0
+        self.reset_program = None
+        self.fast_reset = os.environ.get("QWEN38_PREFILL_DEVICE_RESET") == "1"
         self.mapped = False
 
     def layout(self) -> str | None:
         return hub_layout(l1_map(self.mesh), self.address, self.size)
 
     def _after(self) -> None:
-        """The QSA launch's state on its own cores (zeros and its constants): host writes, after the device is idle."""
+        """The QSA launch's state on its own cores (zeros and its constants): restore only after all chunk writes finish."""
 
         import ttnn
 
         ttnn.synchronize_device(self.mesh)
-        if self.step is not None:
+        if self.step is None:
+            return
+        if not getattr(self, "fast_reset", False):
             self.step.reset()
+            return
+        first = self.reset_program is None
+        if first:
+            self.reset_program = reset_program(self.step)
+        topology = self.step.out.tensor_topology()
+        ttnn.generic_op([self.step.cos, self.step.out], self.reset_program)
+        self.step.out.update_tensor_topology(topology)
+        ttnn.synchronize_device(self.mesh)
+        if first and self.step.clobbered()[0]:
+            raise RuntimeError("persistent prefill reset left invalid QSA constants")
 
     def _allocate(self, saved: Any) -> Any:
         import ttnn
