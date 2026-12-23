@@ -4,7 +4,7 @@
 
 Every layer's attention GR read and, before a GDN layer, its fused qkvzab projection run in the tail of the launch before it
 (``--tail``, ``--proj``), except for layers 0 and 1: the embedding comes before layer 0 and the PLE between layers 0 and 1, so
-the launch before them has nothing to read.  Today those two reads are eager programs (gr_fold's read, an all-gather, the
+the launch before them has nothing to read.  Without lead launches those two reads are eager programs (gr_fold's read, an all-gather, the
 projection's matmul, a sharded-to-interleaved copy), about 130 us each in the step's profile.
 
 A lead launch is the route launch's tail alone: RouteHub's F_LEAD step reads the residual into the hub's L1, runs the tail's GR
@@ -15,7 +15,10 @@ takes its residual and injection from the hub's L1 and its projection from ``One
 
 It runs on layer_route's one program (``Union.program(lead=True)``), so the launch after it keeps the binaries loaded.  The
 union learns the GDN heads' shape from its first GDN launch; a lead before any GDN launch (layer 0's, in the first step) runs
-today's read and projection instead.  Both give today's bits: the tail read is the read every later layer already takes.
+today's read and projection instead.  The tail read is the read every later layer already takes; its low bits differ
+from the eager read's (the eager read rounds to BF16 at the chain's points, the hub's read keeps FP32 inside and rounds once at
+each output), so a step with lead launches is not bit-equal to one without them.  They are on in the server's preset
+(``serving.install.PRESETS["best"]``): the acceptance replay meets the same pins with them and writes the JSON record exactly.
 
 The B1 blocks (route_hub.hpp, route_streamer.hpp) and the op (b1/fused_ops/layer_route) do not know which layers lead: this
 module picks them, loads their weights (``OneShot.load_lead``) and installs the hooks."""

@@ -18,7 +18,7 @@
 //
 // Compile-time arguments: positional, today's (the gamma tensor's accessor, then the gated tensor's, in every build); named
 // (route_hub::DmCTArgs, both data-movement RISCs): has, go_stride, done_sem0, input_sem, reads_sem, prefetch_sem, proj_sem,
-// qsa_sem, qsa_x, qsa_y; (ComputeCTArgs): has.  Defines: today's layout defines (the hub region's offsets, the activation
+// qsa_sem, qsa_x, qsa_y, rows; (ComputeCTArgs): has.  Defines: today's layout defines (the hub region's offsets, the activation
 // region's, the exchange sizes, the buffer ids CB_*, MAX_PAYLOAD, STAMP_WORDS; oneshot.OneShot.pieces's names without the
 // variant defines and without LAYERS, PAIRS, ONESHOT, GAMMA_ADDRS, RUN_STEPS).
 //
@@ -30,6 +30,27 @@
 // output projection's DONE, 9 the flags, 10 the handoffs to wait for (INPUT), 11 the reads to wait for (READS), 12..16 the
 // cores raising DONE 0..4; then the fabric connection's.  TRISC: 0 n_steps, 1 region base, 2 rank, then a flags word a step.
 // The compute needs HiFi4, fp32 DST, full sync and UnpackToDestFp32 on CB_VF, as today.
+//
+// rows > 1 (the MTP verify pass, NOTES 29b; new): the hub of one row of a launch at several rows.  Its activation base is its
+// row's region in the streamers' L1.  A fabric core (route_fabric.hpp) owns the route's channels: each exchange's payload goes
+// to it, and it sends the one-row hub's packets to this row's hub on the other chips.  Hub 0 merges every row's ten experts into
+// their union (mr_union.h) and multicasts it with the ids phase's GO; the other hubs raise no GO for that phase.  In place of the
+// fabric connection's arguments: 0 the row, 1-2 the fabric core's NOC x y, 3-4 hub 0's, 5 the union's address in the streamers'
+// L1.  The region is RH_ROWS_BYTES longer than today's (this hub's scratch).  The compute is today's.  A QSA layer's step whose
+// attention-output address (step word 1) is 0 or 1 reads nothing: a QSA rows hub of the same launch wrote row r before raising
+// this hub's INPUT semaphore, with 0 each tile's first and second 16 values into ATTN and STAGE (the hub copies STAGE in, as
+// after its own read), with 1 the whole row in place at ATTN (no copy) (the rows program, b1/ROWS_PROGRAM.md 5.6).
+//
+// Stage S2 (b1/REDUCE.md; the define ROUTE_REDUCE, a mask of route_reduce.hpp's bits, absent by default): with RR_UNION every
+// hub multicasts its own ten to its row's ids words with the ids phase's GO, as one row's hub does, and the streamers merge
+// the union themselves; with RR_X4 a handoff's descriptor word 3 is the slice each other chip gets (X4: a quarter of the
+// payload, else 0), and the fabric core sends X4 as those slices.  With RR_TURN the hubs multicast one at a time in row order
+// (turn_take, turn_pass), with three more RT args after the row's six; with RR_H1 a hub multicasts h, the four chips' block
+// outputs, as one 5120-byte write a rectangle instead of four (h_cat; the region is RH_HCAT_BYTES longer still).  With RR_ONE
+// (not with RR_TURN) hub 0 multicasts every row's events from the staging buffer RR_ONE_CB that the other hubs fill (one_mc,
+// one_signal, one_rows), with 2 R more RT args after the row's six; RR_GROUP sends them in groups behind one flush (one_group).
+// With RR_TWO (with RR_ONE and RR_LINK) hub 0's NCRISC sends the last R / 2 rows' parts of every event on NoC 0 while its BRISC
+// sends the others' on NoC 1 (two_post, two_serve; the staging buffer is one page longer for the event descriptors).
 #pragma once
 
 #if defined(TAIL_READ) || defined(GDN_PROJ) || defined(GDN_OUT) || defined(INPUT_SEM) || defined(READS_SEM) || defined(RUN_STEPS) || defined(LAYERS) || defined(LEAD_TAIL)
@@ -38,9 +59,12 @@
 
 #include "block_common.hpp"
 #include "handoff.hpp"
+#include "route_rows.hpp"
+#include "route_reduce.hpp"
 
 #if defined(COMPILE_FOR_NCRISC) || defined(COMPILE_FOR_BRISC)
 #include "../../kernels/fl_rank.h"
+#include "../../kernels/mr_union.h"
 #include "../../../ttnn/fused/gr_fold/kernels/transport_phase.h"
 #elif defined(COMPILE_FOR_TRISC)
 #include "api/compute/compute_kernel_api.h"
@@ -75,18 +99,270 @@ constexpr uint32_t STEP_ARGS = 17, A_FLAGS = 9, A_INPUT = 10, A_READS = 11, A_CO
 namespace route_hub_dm {
 using namespace route_hub;
 constexpr uint32_t KEEP_SLOTS = (KEPT_OFF - XOUT_OFF) / 8192;  // the region's residual slots for the host
+// rows > 1: this hub's scratch after today's region: the descriptor it hands the fabric core; hub 0's count of the other rows'
+// tens, the turns the hub before has passed (RR_TURN), the rows' tens (64 bytes a row), the union; with RR_H1 then the four
+// chips' h slices side by side (RH_HCAT_BYTES more)
+constexpr uint32_t RH_ROWS = STAGE_OFF + 100 * 64, RH_DESC = RH_ROWS, RH_IDS = RH_ROWS + 16, RH_TURN = RH_ROWS + 32, RH_UIN = RH_ROWS + 64;
+constexpr uint32_t RH_UOUT = RH_UIN + 64 * MR_MAX_ROWS, RH_ROWS_BYTES = RH_UOUT + 256 - RH_ROWS;
+constexpr uint32_t RH_HCAT = RH_ROWS + RH_ROWS_BYTES, RH_HCAT_BYTES = 4 * 1280;
+static_assert(X12_BYTES <= route_rows::RF_SLOT_BYTES && X3_BYTES <= route_rows::RF_SLOT_BYTES && X4_BYTES <= route_rows::RF_SLOT_BYTES,
+              "an exchange fits a fabric core's slot");
+// rows > 1: this hub's row, the fabric core and hub 0 (NOC addresses at 0), and the union's address in the streamers' L1, set
+// when the block starts (statics, as RECT0 is, so the step's lambdas capture nothing new)
+static uint32_t rh_row, rh_union;
+static uint64_t rh_fab, rh_hub0;
+FORCE_INLINE void rows_args(uint32_t at) {
+    rh_row = get_arg_val<uint32_t>(at);
+    rh_fab = get_noc_addr(get_arg_val<uint32_t>(at + 1), get_arg_val<uint32_t>(at + 2), 0);
+    rh_hub0 = get_noc_addr(get_arg_val<uint32_t>(at + 3), get_arg_val<uint32_t>(at + 4), 0);
+    rh_union = get_arg_val<uint32_t>(at + 5);
+}
+// rows > 1: an exchange's payload goes to the fabric core (slot j = 2 row + n % 2), then its descriptor (where it goes on the
+// other chips' hubs of this row, which is its address here; its bytes; the counter it raises there), then this row's count
+// there.  The fabric core sends it with the packets send() sends, so this hub's arrival counts are today's.  bytes 0: the stop.
+FORCE_INLINE void rows_handoff(uint32_t base, uint32_t n, uint32_t src, uint32_t bytes, uint32_t sem) {
+    const uint32_t j = 2 * rh_row + (n & 1);
+    if (bytes) {
+        noc_async_write(src, rh_fab | static_cast<uint64_t>(base + route_rows::RF_SLOTS + j * route_rows::RF_SLOT_BYTES), bytes);
+    }
+    pd_store(base + RH_DESC, src);
+    pd_store(base + RH_DESC + 4, bytes);
+    pd_store(base + RH_DESC + 8, sem);
+    if constexpr (RR_ON(RR_X4)) {  // word 3: what each other chip gets (X4: its quarter, route_reduce.hpp), else 0
+        pd_store(base + RH_DESC + 12, bytes == X4_BYTES ? X4_BYTES / 4 : 0);
+    }
+    noc_async_write(base + RH_DESC, rh_fab | static_cast<uint64_t>(base + route_rows::RF_DESC + 16 * j), 16);
+    noc_async_writes_flushed();  // the payload and the descriptor leave before the count, on the same VC
+    noc_semaphore_inc(rh_fab | static_cast<uint64_t>(base + route_rows::RF_COUNT + 4 * rh_row), 1);
+}
+// RR_TURN (route_reduce.hpp), rows > 1: the hubs multicast one at a time, in row order.  An event is a phase's multicasts with
+// their GO, from its first mc() to its mc_go().  Hub r's k-th event waits until the hub of row r - 1 has passed k turns (its
+// RH_TURN word here counts them; hub 0 never waits), and a hub passes its turn once every core has acknowledged the event's
+// writes.  Every hub has the same events in the same order (the union, which hub 0 alone multicasts, is not one), so a hub's
+// last event has had every turn the hub before passes, and it clears RH_TURN at its end.  RT args after the row's six: the next
+// row's hub (NOC x y), the rows.
+struct RowsTurn {
+    uint32_t word, events, rows;
+    bool open;
+    uint64_t next;
+};
+[[maybe_unused]] static RowsTurn rh_turn;
+FORCE_INLINE void turn_args(uint32_t at, uint32_t base) {
+    rh_turn = {base + RH_TURN, 0, get_arg_val<uint32_t>(at + 2), false,
+               get_noc_addr(get_arg_val<uint32_t>(at), get_arg_val<uint32_t>(at + 1), 0)};
+}
+[[maybe_unused]] static void __attribute__((noinline)) turn_take() {  // a call at each event: the code stays small
+    if (!rh_turn.open) {
+        rh_turn.open = true;
+        ++rh_turn.events;
+        if (rh_row != 0) {
+            pd_wait_ge(rh_turn.word, rh_turn.events);
+        }
+    }
+}
+[[maybe_unused]] static void __attribute__((noinline)) turn_pass() {
+    if (rh_turn.open) {
+        rh_turn.open = false;
+        if (rh_row + 1 < rh_turn.rows) {
+            noc_async_write_barrier();  // every core has the event's data and its GO
+            noc_semaphore_inc(rh_turn.next | static_cast<uint64_t>(rh_turn.word), 1);
+        }
+    }
+}
+// RR_H1 (route_reduce.hpp), rows > 1: h, the four chips' block outputs (the first 1280 bytes of each X3 slot), side by side at
+// RH_HCAT, so that the hub multicasts it once (ACT_H holds them side by side too); the copies are this core's own NoC writes.
+FORCE_INLINE void h_cat(uint32_t x3, uint64_t self, uint32_t base) {
+    for (uint32_t c = 0; c < 4; ++c) {
+        noc_async_write(x3 + c * X3_STRIDE, self | static_cast<uint64_t>(base + RH_HCAT + c * 1280), 1280);
+    }
+    noc_async_write_barrier();
+}
+// RR_ONE (route_reduce.hpp), rows > 1: one issuer.  Hub 0 multicasts every row's events (an event as RR_TURN's: a phase's
+// multicasts and their GO, from its first mc() to its mc_go()), so no two hubs multicast at once and no event waits for another
+// hub's acknowledgements.  At an event's mc() hub r (r >= 1) writes the bytes to its slot in hub 0's staging buffer (RR_ONE_CB,
+// on every hub, so at the same address on all of them: two slots a row r >= 1, by the event's parity, ONE_SLOT bytes each), and
+// at its mc_go() it raises its count on hub 0 instead of multicasting its GO.  Hub 0 multicasts its own row as before and
+// records each piece's destination and bytes; after its GO it takes rows 1 .. R - 1 in order: it waits for row r's count,
+// multicasts row r's bytes from the slot to the same destinations RH_ACT_BYTES r further on (row r's activation region) and
+// row r's GO (the same value) to row r's GO word, then raises hub r's free count.  Hub r writes an event's slot once its free
+// count has reached the event before last.  Every hub has the same events in the same order (hub 0's union and the semaphore
+// GOs open none), and every event is followed by a DONE wait of its phase, so each row's GO has landed before its hub resets it
+// at the launch's end.  Then hub 0 clears its counts (it waited for every one), and hub r waits for its free count to reach its
+// events before clearing it.  RT args after the row's six: every row's hub (NOC x y), row 0's first.
+constexpr uint32_t RH_ONE_CNT = RH_ROWS + 36, RH_ONE_FREE = RH_ROWS + 52;  // row r's count on hub 0: RH_ONE_CNT + 4 (r - 1)
+constexpr uint32_t RH_ACT_BYTES = ACT_GO + 64;  // a row's activation region (layer.ACT: the GO word is last)
+constexpr uint32_t ONE_SLOT = 12288, ONE_PIECES = 4;  // the largest event: PRE's four 3072-byte parts (route_reduce.ONE_SLOT)
+static_assert(RH_ONE_CNT + 4 * (MR_MAX_ROWS - 1) <= RH_ONE_FREE && RH_ONE_FREE + 4 <= RH_UIN, "RR_ONE's words: the row scratch's free words");
+struct RowsOne {
+    uint32_t base, stage, events, rows, n, off;
+    bool open;
+    uint32_t dst[ONE_PIECES], bytes[ONE_PIECES];
+    uint64_t hub[MR_MAX_ROWS];
+};
+[[maybe_unused]] static RowsOne rh_one;
+// ROUTE_LEAN_STAMPS (P_R as one program, rows_program/one.py; absent by default, so every other build keeps its code): a step's
+// stamps are its start (word 0) and its end (word 1) alone, without the phase marks between them, which saves the code the
+// one program's kernel-config ring has no room for.  Word 28 (the projection written, in a launch of more than one step) and
+// step 0's words 29 to 31 (the waits before the steps) stay.
+// PD_QSA_OUT_RELAY (full.py --qsa-out-relay, one row; absent by default, so every other build keeps its code): the QSA hub of
+// the launch writes its packed output row (value j at byte 2 j) into this hub's attention slab before its handoff, and the
+// step's attention-output address is 1, as a QSA rows hub's at rows > 1.
+#ifdef PD_QSA_OUT_RELAY
+#define PD_ATTN_IN_PLACE 1
+#else
+#define PD_ATTN_IN_PLACE 0
+#endif
+#ifdef ROUTE_HUB_FINE
+// ROUTE_HUB_FINE (the launch probe's --fine-stamps; absent by default, so every other build keeps its code): finer stamps in the
+// words after the launch's last step's stamp words (rh_fine = STAMP_OFF + 128 n_steps), cleared at the launch's start.  Words 0
+// to 6 are clock stamps inside two segments: the gated values exchanged, PRE's GO, the partial rows in and u ready (u out); the
+// tail's u ready, its GO and GR gathered (tail X12).  With RR_ONE, word 8 + 5 (e - 1) + k adds up the clock's ticks of event e
+// (1 .. FINE_EVENTS, in the hub's event order): k = 0 the event's own multicasts (hub r: its unicasts to hub 0), 1 its own GO
+// (hub r: its count on hub 0), and on hub 0, 2 the waits for the other rows' counts, 3 their multicasts, 4 their GOs and free
+// counts.  A GO here is the one before PRE's or u's mark, so the marks after it include the other rows' parts on hub 0.
+constexpr uint32_t FINE_EVENTS = 12, FINE_WORDS = 8 + 5 * FINE_EVENTS;
+[[maybe_unused]] static uint32_t rh_fine, rh_fine_t;
+FORCE_INLINE uint32_t fine_clock() {
+    return static_cast<uint32_t>(pd_clock());
+}
+FORCE_INLINE void fine_start(uint32_t at) {
+    rh_fine = at;
+    for (uint32_t k = 0; k < FINE_WORDS; ++k) {
+        pd_store(at + 4 * k, 0);
+    }
+}
+FORCE_INLINE void fine_mark(uint32_t k) {
+    pd_store(rh_fine + 4 * k, fine_clock());
+}
+FORCE_INLINE void fine_add(uint32_t event, uint32_t k, uint32_t from) {
+    if (event >= 1 && event <= FINE_EVENTS) {
+        const uint32_t a = rh_fine + 4 * (8 + 5 * (event - 1) + k);
+        pd_store(a, pd_load(a) + (fine_clock() - from));
+    }
+}
+#endif
+FORCE_INLINE void one_args(uint32_t at, uint32_t base, uint32_t rows) {
+    rh_one.base = base;
+    if constexpr (RR_ON(RR_ONE)) {
+        rh_one.stage = get_write_ptr(route_reduce::RR_ONE_CB);  // no page is ever pushed: the buffer's start
+    }
+    rh_one.events = 0;
+    rh_one.rows = rows;
+    rh_one.open = false;
+    for (uint32_t r = 0; r < rows; ++r) {
+        rh_one.hub[r] = get_noc_addr(get_arg_val<uint32_t>(at + 2 * r), get_arg_val<uint32_t>(at + 2 * r + 1), 0);
+    }
+}
+FORCE_INLINE uint32_t one_slot(uint32_t row, uint32_t event) {
+    return rh_one.stage + (2 * (row - 1) + (event & 1)) * ONE_SLOT;
+}
+[[maybe_unused]] static bool __attribute__((noinline)) one_mc(uint32_t src, uint32_t dst, uint32_t bytes) {
+    if (!rh_one.open) {  // the event's first multicast
+        rh_one.open = true;
+        ++rh_one.events;
+        rh_one.n = 0;
+        rh_one.off = 0;
+        if (rh_row != 0 && rh_one.events > 2) {
+            pd_wait_ge(rh_one.base + RH_ONE_FREE, rh_one.events - 2);  // hub 0 has multicast this slot's last event
+        }
+    }
+    if (rh_row == 0) {  // hub 0 multicasts its own row now, and the other rows' to the same places after its GO
+        if constexpr (RR_ON(RR_JOIN)) {  // a piece that continues the last one's destination joins it (as their bytes do in a slot)
+            if (rh_one.n != 0 && rh_one.dst[rh_one.n - 1] + rh_one.bytes[rh_one.n - 1] == dst) {
+                rh_one.bytes[rh_one.n - 1] += bytes;
+                return false;
+            }
+        }
+        rh_one.dst[rh_one.n] = dst;
+        rh_one.bytes[rh_one.n] = bytes;
+        ++rh_one.n;
+        return false;
+    }
+    noc_async_write(src, rh_hub0 | static_cast<uint64_t>(one_slot(rh_row, rh_one.events) + rh_one.off), bytes);
+    rh_one.off += bytes;
+    return true;
+}
+[[maybe_unused]] static bool __attribute__((noinline)) one_signal() {
+    if (!rh_one.open || rh_row == 0) {
+        return false;
+    }
+    rh_one.open = false;
+    noc_async_writes_flushed();  // the event's bytes leave before the count, on the same VC
+    noc_semaphore_inc(rh_hub0 | static_cast<uint64_t>(rh_one.base + RH_ONE_CNT + 4 * (rh_row - 1)), 1);
+#ifdef ROUTE_HUB_FINE
+    fine_add(rh_one.events, 1, rh_fine_t);
+#endif
+    return true;
+}
+#if defined(COMPILE_FOR_BRISC)
+[[maybe_unused]] static void one_rows(uint32_t scratch, uint32_t go_addr, uint32_t value);  // after mc() and mc_go(), which it calls
+[[maybe_unused]] static void two_post(uint32_t go_addr, uint32_t value);  // after one_rows
+[[maybe_unused]] static bool two_signal(uint32_t go_addr, uint32_t value);  // after two_post
+#endif
+FORCE_INLINE void one_end() {
+    if (rh_row == 0) {
+        for (uint32_t r = 1; r < rh_one.rows; ++r) {
+            pd_store(rh_one.base + RH_ONE_CNT + 4 * (r - 1), 0);
+        }
+    } else {
+        pd_wait_ge(rh_one.base + RH_ONE_FREE, rh_one.events);  // hub 0 has read every slot this hub wrote
+        pd_store(rh_one.base + RH_ONE_FREE, 0);
+    }
+}
+// RR_TWO (route_reduce.hpp, with RR_ONE and RR_LINK), hub 0: a second issuer.  Hub 0's NCRISC, on NoC 0 while its BRISC issues
+// on NoC 1, sends rows two_from(R) .. R - 1's part of every event (the last R / 2 rows), and the BRISC sends rows 1 ..
+// two_from(R) - 1's.  A row's parts, GOs and free counts so always come from one RISC on one NoC, in its events' order.  At an
+// event's GO, before its own, the BRISC writes the event's pieces, its GO value and its GO word to the descriptor of the event's
+// parity (one of two, in the page after the staging buffer's slots: two_box) and raises the posted count RH_TWO_POST; first
+// it waits until the NCRISC has served the event before last, which used the same descriptor.  The NCRISC serves the posted
+// events in order whenever it waits for a word of its own (two_wait) and after its last exchange (two_finish): for each of its
+// rows it waits for the row's count, sends the row's bytes linked and its GO to each rectangle as one_link does, from its own
+// scratch word and on NoC 0's corners (the arguments' NoC-1 corners swapped), flushes, then raises the row's free count; then
+// it raises its served count RH_TWO_DONE.  At the launch's end the BRISC sets the posted count's stop bit and waits until the
+// NCRISC has served every event and left (TWO_EXIT, after its barriers), then clears both words.
+constexpr uint32_t RH_TWO_POST = RH_ROWS + 56, RH_TWO_DONE = RH_ROWS + 60;
+static_assert(RH_ONE_FREE + 4 <= RH_TWO_POST && RH_TWO_DONE + 4 <= RH_UIN, "RR_TWO's words: the row scratch's free words");
+constexpr uint32_t TWO_STOP = 0x80000000u, TWO_EXIT = 0xffffffffu;
+constexpr uint32_t TWO_DESC = 64, TWO_DESC_BYTES = 64;  // the box: the NCRISC's GO scratch word at 0, the descriptors from 64
+static_assert(12 + 8 * ONE_PIECES <= TWO_DESC_BYTES, "a descriptor: n, value, GO word, the pieces' destinations and bytes");
+FORCE_INLINE uint32_t two_from(uint32_t rows) {
+    return rows - rows / 2;
+}
+FORCE_INLINE uint32_t two_box() {
+    return rh_one.stage + 2 * (rh_one.rows - 1) * ONE_SLOT;  // route_reduce.one_bytes: one page more with RR_TWO
+}
 constexpr uint32_t RING = 4;
 
 struct Exchange {
     uint32_t off, stride, bytes;
 };
 constexpr uint32_t NX = PAIRS + 2, PH = 2 * PAIRS + 5;
-constexpr Exchange X[4] = {  // in step order; each has its own two-parity region
+constexpr Exchange X[] = {  // in step order; each has its own two-parity region
     {X12_OFF, X12_STRIDE, X12_BYTES},
     {X3_OFF, X3_STRIDE, X3_BYTES},
     {X4_OFF, X4_STRIDE, X4_BYTES},
     {X12_OFF + 8 * X12_STRIDE, X12_STRIDE, X12_BYTES},  // the tail read's, after the step's three
+#ifdef PD_PACK_TAIL
+    {X3_OFF, 1280, 1280},  // contiguous projection rows
+#ifdef PD_PACK_GDN
+    {X3_OFF, 3072, 3072},
+#endif
+#endif
 };
+
+#ifdef PD_PACK_TAIL
+static_assert(PAIRS == 1 && RING == 4 && X3_STRIDE >= 1280);
+constexpr uint32_t PROJ_X = PAIRS + 3;
+#else
+constexpr uint32_t PROJ_X = PAIRS;
+#endif
+
+#ifdef PD_PACK_GDN
+static_assert(X3_STRIDE >= 3072);
+constexpr uint32_t GATED_X = PAIRS + 4;
+#else
+constexpr uint32_t GATED_X = PAIRS;
+#endif
 
 constexpr uint32_t packets(uint32_t bytes) { return (bytes + MAX_PAYLOAD - 1) / MAX_PAYLOAD; }
 
@@ -109,7 +385,24 @@ FORCE_INLINE void send(LineSender& line, uint32_t x, uint32_t src, uint32_t byte
 static uint32_t n_rects;
 static uint32_t RECT0 = 13;  // the block's base + 13, set when the block starts
 
-FORCE_INLINE void mc(uint32_t src, uint32_t dst, uint32_t bytes) {
+FORCE_INLINE void mc(uint32_t src, uint32_t dst, uint32_t bytes, [[maybe_unused]] bool turn = true) {
+#ifdef ROUTE_HUB_FINE
+    if constexpr (RR_ON(RR_ONE)) {  // ROUTE_HUB_FINE: an event's first multicast starts its clock
+        if (turn && !rh_one.open) {
+            rh_fine_t = fine_clock();
+        }
+    }
+#endif
+    if constexpr (RR_ON(RR_TURN)) {  // rows > 1: an event's first multicast waits for this hub's turn (turn_take)
+        if (turn) {
+            turn_take();
+        }
+    }
+    if constexpr (RR_ON(RR_ONE)) {  // rows > 1: hub r >= 1 hands an event's bytes to hub 0, which multicasts them (one_mc)
+        if (turn && one_mc(src, dst, bytes)) {
+            return;
+        }
+    }
     for (uint32_t r = 0; r < n_rects; ++r) {
         const uint32_t a = RECT0 + 6 * r;
         const uint64_t to = get_noc_multicast_addr(
@@ -122,7 +415,24 @@ FORCE_INLINE void mc(uint32_t src, uint32_t dst, uint32_t bytes) {
     }
 }
 
-FORCE_INLINE void mc_go(uint32_t scratch, uint32_t go_addr, uint32_t value) {
+FORCE_INLINE void mc_go(uint32_t scratch, uint32_t go_addr, uint32_t value, [[maybe_unused]] bool turn = true) {
+#ifdef ROUTE_HUB_FINE
+    if constexpr (RR_ON(RR_ONE)) {  // ROUTE_HUB_FINE: the event's own multicasts end; its GO (hub r: its count) starts
+        if (turn && rh_one.open) {
+            fine_add(rh_one.events, 0, rh_fine_t);
+            rh_fine_t = fine_clock();
+        }
+    }
+#endif
+    if constexpr (RR_ON(RR_TWO)) {  // rows > 1: one_signal, or on hub 0 the event's post for the NCRISC (two_signal)
+        if (turn && two_signal(go_addr, value)) {
+            return;
+        }
+    } else if constexpr (RR_ON(RR_ONE)) {  // rows > 1: hub r >= 1 ends its event with its count on hub 0, not a GO (one_signal)
+        if (turn && one_signal()) {
+            return;
+        }
+    }
     noc_async_writes_flushed();  // the data leaves before the counter, on the same VC
     pd_store(scratch, value);
     for (uint32_t r = 0; r < n_rects; ++r) {
@@ -135,7 +445,23 @@ FORCE_INLINE void mc_go(uint32_t scratch, uint32_t go_addr, uint32_t value) {
             noc_semaphore_set_multicast(scratch, to, get_arg_val<uint32_t>(a + 4));
         }
     }
-    noc_async_writes_flushed();
+    if constexpr (RR_ON(RR_GROUP)) {  // hub 0's GO of an open event: one_group's flush covers it (the scratch word keeps its value)
+        if (!(turn && rh_one.open && rh_row == 0 && rh_one.rows > 1)) {
+            noc_async_writes_flushed();
+        }
+    } else {
+        noc_async_writes_flushed();
+    }
+    if constexpr (RR_ON(RR_TURN)) {  // rows > 1: the next hub's turn, once every core has the event (turn_pass)
+        if (turn) {
+            turn_pass();
+        }
+    }
+    if constexpr (RR_ON(RR_ONE)) {  // rows > 1, hub 0: then every other row's part of the event (one_rows)
+        if (turn) {
+            one_rows(scratch, go_addr, value);
+        }
+    }
 }
 
 FORCE_INLINE void token() {
@@ -146,6 +472,33 @@ FORCE_INLINE void token() {
 // Merge the five ranked ranges (fl_rank.h) into the ten largest, descending; ranges are in index order, so the first
 // of equal keys has the lower index.
 FORCE_INLINE void merge_top10(uint32_t records, uint32_t* ids) {
+#ifdef PD_TAIL_EARLY
+    // Keep one cursor per sorted range. Strict comparisons in increasing
+    // range order preserve the smaller global index on tied keys.
+    static_assert(RANK_PARTS == 5);
+    const int32_t* rec = reinterpret_cast<const int32_t*>(records);
+    const int32_t* p0 = rec;
+    const int32_t* p1 = rec + 32;
+    const int32_t* p2 = rec + 64;
+    const int32_t* p3 = rec + 96;
+    const int32_t* p4 = rec + 128;
+#pragma GCC unroll 1
+    for (uint32_t j = 0; j < 10; ++j) {
+        const int32_t k0 = *p0, k1 = *p1, k2 = *p2, k3 = *p3, k4 = *p4;
+        const int32_t* win = k1 > k0 ? p1 : p0;
+        int32_t best = k1 > k0 ? k1 : k0;
+        if (k2 > best) { win = p2; best = k2; }
+        if (k3 > best) { win = p3; best = k3; }
+        if (k4 > best) { win = p4; }
+        ids[j] = static_cast<uint32_t>(win[10]);
+        // Before the last iteration no range can have consumed ten.
+        if (win == p0) { ++p0; }
+        else if (win == p1) { ++p1; }
+        else if (win == p2) { ++p2; }
+        else if (win == p3) { ++p3; }
+        else { ++p4; }
+    }
+#else
     uint32_t at[RANK_PARTS] = {};
     int32_t head[RANK_PARTS];
     const int32_t* rec = reinterpret_cast<const int32_t*>(records);
@@ -162,6 +515,293 @@ FORCE_INLINE void merge_top10(uint32_t records, uint32_t* ids) {
         ids[j] = static_cast<uint32_t>(rec[32 * best + 10 + at[best]]);
         head[best] = ++at[best] < 10 ? rec[32 * best + at[best]] : static_cast<int32_t>(0x80000000);
     }
+#endif
+}
+#endif
+#if defined(COMPILE_FOR_NCRISC)
+struct RowsTwo {
+    uint32_t served, rect0, n_rects;
+};
+[[maybe_unused]] static RowsTwo rh_two;
+FORCE_INLINE void two_args(uint32_t rect0, uint32_t n_rects) {
+    rh_two = {0, rect0, n_rects};
+}
+// RR_TWO, hub 0's NCRISC: event e's part of its rows (two_from(R) .. R - 1), then its served count
+[[maybe_unused]] static void __attribute__((noinline)) two_serve(uint32_t e) {
+    const uint32_t d = two_box() + TWO_DESC + TWO_DESC_BYTES * (e & 1), scratch = two_box();
+    invalidate_l1_cache();
+    const uint32_t n = pd_load(d), go = pd_load(d + 8);
+    uint32_t dst[ONE_PIECES], bytes[ONE_PIECES];
+    for (uint32_t i = 0; i < n; ++i) {
+        dst[i] = pd_load(d + 12 + 4 * i);
+        bytes[i] = pd_load(d + 12 + 4 * ONE_PIECES + 4 * i);
+    }
+    pd_store(scratch, pd_load(d + 4));  // the event's GO value, the rows' GOs' source
+    for (uint32_t r = two_from(rh_one.rows); r < rh_one.rows; ++r) {
+        pd_wait_ge(rh_one.base + RH_ONE_CNT + 4 * (r - 1), e);
+        const uint32_t shift = r * RH_ACT_BYTES;
+        for (uint32_t k = 0; k < rh_two.n_rects; ++k) {
+            const uint32_t a = rh_two.rect0 + 6 * k;  // the NoC-1 corners, bottom-right first: NoC 0 starts top-left
+            const uint32_t x0 = get_arg_val<uint32_t>(a + 2), y0 = get_arg_val<uint32_t>(a + 3), x1 = get_arg_val<uint32_t>(a);
+            const uint32_t y1 = get_arg_val<uint32_t>(a + 1), dests = get_arg_val<uint32_t>(a + 4);
+            const bool loop = get_arg_val<uint32_t>(a + 5) != 0;
+            uint32_t src = one_slot(r, e);
+            for (uint32_t i = 0; i < n; ++i) {
+                const uint64_t to = get_noc_multicast_addr(x0, y0, x1, y1, dst[i] + shift);
+                if (loop) {
+                    noc_async_write_multicast_loopback_src(src, to, bytes[i], dests, true);
+                } else {
+                    noc_async_write_multicast(src, to, bytes[i], dests, true);
+                }
+                src += bytes[i];
+            }
+            noc_async_writes_flushed();  // the bytes leave before their GO, which goes on the other command buffer
+            const uint64_t to = get_noc_multicast_addr(x0, y0, x1, y1, go + shift);
+            if (loop) {
+                noc_semaphore_set_multicast_loopback_src(scratch, to, dests);
+            } else {
+                noc_semaphore_set_multicast(scratch, to, dests);
+            }
+        }
+        noc_async_writes_flushed();  // the GOs and the slot's bytes have left
+        noc_semaphore_inc(rh_one.hub[r] | static_cast<uint64_t>(rh_one.base + RH_ONE_FREE), 1);
+    }
+    rh_two.served = e;
+    pd_store(rh_one.base + RH_TWO_DONE, e);
+}
+// RR_TWO, hub 0's NCRISC: wait for one of its own words, serving the posted events meanwhile.  The word is read before the
+// posted count, so every event the BRISC posted before it raised the word has been served when this returns.
+[[maybe_unused]] static void __attribute__((noinline)) two_wait(uint32_t addr, uint32_t target) {
+    if (rh_row != 0) {
+        pd_wait_ge(addr, target);
+        return;
+    }
+    while (true) {
+        const bool ready = static_cast<int32_t>(pd_load(addr) - target) >= 0;
+        if ((pd_load(rh_one.base + RH_TWO_POST) & ~TWO_STOP) != rh_two.served) {
+            two_serve(rh_two.served + 1);
+        } else if (ready) {
+            return;
+        }
+    }
+}
+// RR_TWO, hub 0's NCRISC, after its last exchange: every event until the BRISC's stop, then its barriers and its exit
+[[maybe_unused]] static void __attribute__((noinline)) two_finish() {
+    if (rh_row != 0) {
+        return;
+    }
+    while (true) {
+        const uint32_t posted = pd_load(rh_one.base + RH_TWO_POST);  // one read: the count and the stop bit together
+        if ((posted & ~TWO_STOP) != rh_two.served) {
+            two_serve(rh_two.served + 1);
+        } else if ((posted & TWO_STOP) != 0) {
+            break;
+        }
+    }
+    noc_async_write_barrier();
+    noc_async_atomic_barrier();
+    pd_store(rh_one.base + RH_TWO_DONE, TWO_EXIT);
+}
+#endif
+#if defined(COMPILE_FOR_BRISC)
+// RR_GROUP: a GO to one row's GO word from the scratch word as it stands (mc_go's multicasts, without its store and flushes)
+FORCE_INLINE void one_go(uint32_t scratch, uint32_t go) {
+    for (uint32_t k = 0; k < n_rects; ++k) {
+        const uint32_t a = RECT0 + 6 * k;
+        const uint64_t to = get_noc_multicast_addr(
+            get_arg_val<uint32_t>(a), get_arg_val<uint32_t>(a + 1), get_arg_val<uint32_t>(a + 2), get_arg_val<uint32_t>(a + 3), go);
+        if (get_arg_val<uint32_t>(a + 5)) {
+            noc_semaphore_set_multicast_loopback_src(scratch, to, get_arg_val<uint32_t>(a + 4));
+        } else {
+            noc_semaphore_set_multicast(scratch, to, get_arg_val<uint32_t>(a + 4));
+        }
+    }
+}
+// RR_GROUP (with RR_ONE), hub 0: the other rows' parts of an event in groups.  Each pass takes every row whose count has
+// reached the event, multicasts those rows' bytes from their slots, and flushes once.  A GO goes out on another command
+// buffer than the bytes, so it must not be programmed before the bytes it guards have left; after the flush they have, and the
+// rows' hubs may write the slots again.  Then the rows' GOs, from the scratch word that hub 0's own GO left holding the event's
+// value (every row's is the same, so there is no store and no flush between them), then the rows' free counts.  Each row's GO
+// still follows its own bytes, and rows whose parts come together share one flush instead of two flushes each.  Hub 0's own
+// GO skips mc_go's last flush: this function's flush covers it, and the next store to the scratch word follows mc_go's first.
+[[maybe_unused]] static void __attribute__((noinline)) one_group(uint32_t scratch, uint32_t go_addr) {
+    uint32_t left = 0;
+    for (uint32_t r = 1; r < rh_one.rows; ++r) {
+        left |= 1u << r;
+    }
+    while (left != 0) {
+        invalidate_l1_cache();
+        uint32_t ready = 0;
+        for (uint32_t r = 1; r < rh_one.rows; ++r) {
+            const uint32_t count = *reinterpret_cast<volatile tt_l1_ptr uint32_t*>(rh_one.base + RH_ONE_CNT + 4 * (r - 1));
+            if ((left >> r & 1) != 0 && static_cast<int32_t>(count - rh_one.events) >= 0) {
+                ready |= 1u << r;
+            }
+        }
+        if (ready == 0) {
+            continue;
+        }
+        for (uint32_t r = 1; r < rh_one.rows; ++r) {
+            if ((ready >> r & 1) != 0) {
+                const uint32_t shift = r * RH_ACT_BYTES;
+                uint32_t src = one_slot(r, rh_one.events);
+                for (uint32_t i = 0; i < rh_one.n; ++i) {
+                    mc(src, rh_one.dst[i] + shift, rh_one.bytes[i], false);
+                    src += rh_one.bytes[i];
+                }
+            }
+        }
+        noc_async_writes_flushed();  // the group's bytes have left their slots
+        for (uint32_t r = 1; r < rh_one.rows; ++r) {
+            if ((ready >> r & 1) != 0) {
+                one_go(scratch, go_addr + r * RH_ACT_BYTES);
+            }
+        }
+        for (uint32_t r = 1; r < rh_one.rows; ++r) {
+            if ((ready >> r & 1) != 0) {
+                noc_semaphore_inc(rh_one.hub[r] | static_cast<uint64_t>(rh_one.base + RH_ONE_FREE), 1);
+            }
+        }
+        left &= ~ready;
+    }
+}
+// RR_LINK (with RR_ONE), hub 0: one row's part of the event, rectangle by rectangle.  The row's bytes to a rectangle go linked,
+// so the NoC keeps the path the first of them reserved for the next command.  A flush follows: the GO goes on the other command
+// buffer and must not leave before the bytes it guards.  Then the GO from the scratch word as it stands (hub 0's own GO left
+// the event's value there, the same for every row, so there is no store), unlinked, which ends the chain on the same path.
+// After the last rectangle, a flush: the GOs and the slot's bytes have left, so the caller may raise the row's free count.
+[[maybe_unused]] static void __attribute__((noinline)) one_link(uint32_t scratch, uint32_t go, uint32_t slot, uint32_t shift) {
+    for (uint32_t k = 0; k < n_rects; ++k) {
+#ifdef ROUTE_HUB_FINE
+        uint32_t t = fine_clock();
+#endif
+        const uint32_t a = RECT0 + 6 * k;
+        const uint32_t x0 = get_arg_val<uint32_t>(a), y0 = get_arg_val<uint32_t>(a + 1), x1 = get_arg_val<uint32_t>(a + 2);
+        const uint32_t y1 = get_arg_val<uint32_t>(a + 3), dests = get_arg_val<uint32_t>(a + 4);
+        const bool loop = get_arg_val<uint32_t>(a + 5) != 0;
+        uint32_t src = slot;
+        for (uint32_t i = 0; i < rh_one.n; ++i) {
+            const uint64_t to = get_noc_multicast_addr(x0, y0, x1, y1, rh_one.dst[i] + shift);
+            if (loop) {
+                noc_async_write_multicast_loopback_src(src, to, rh_one.bytes[i], dests, true);
+            } else {
+                noc_async_write_multicast(src, to, rh_one.bytes[i], dests, true);
+            }
+            src += rh_one.bytes[i];
+        }
+#ifdef ROUTE_HUB_FINE
+        fine_add(rh_one.events, 3, t);
+        t = fine_clock();
+#endif
+        noc_async_writes_flushed();  // the bytes leave before their GO, which goes on the other command buffer
+        const uint64_t to = get_noc_multicast_addr(x0, y0, x1, y1, go);
+        if (loop) {
+            noc_semaphore_set_multicast_loopback_src(scratch, to, dests);
+        } else {
+            noc_semaphore_set_multicast(scratch, to, dests);
+        }
+#ifdef ROUTE_HUB_FINE
+        fine_add(rh_one.events, 4, t);
+#endif
+    }
+#ifdef ROUTE_HUB_FINE
+    const uint32_t t = fine_clock();
+#endif
+    noc_async_writes_flushed();  // the GOs and the slot's bytes have left
+#ifdef ROUTE_HUB_FINE
+    fine_add(rh_one.events, 4, t);
+#endif
+}
+// RR_ONE, hub 0: the end of the BRISC's rows (with RR_TWO the NCRISC sends rows two_from(R) .. R - 1)
+FORCE_INLINE uint32_t one_rows_end() {
+    if constexpr (RR_ON(RR_TWO)) {
+        return two_from(rh_one.rows);
+    }
+    return rh_one.rows;
+}
+// RR_ONE, hub 0: rows 1 .. R - 1's part of the event that its GO just closed (a GO that closes no event: nothing)
+[[maybe_unused]] static void __attribute__((noinline)) one_rows(uint32_t scratch, uint32_t go_addr, uint32_t value) {
+    if (!rh_one.open) {
+        return;
+    }
+    rh_one.open = false;
+#ifdef ROUTE_HUB_FINE
+    fine_add(rh_one.events, 1, rh_fine_t);  // hub 0's own GO
+#endif
+    if constexpr (RR_ON(RR_GROUP)) {
+        one_group(scratch, go_addr);
+        return;
+    }
+    for (uint32_t r = 1; r < one_rows_end(); ++r) {
+#ifdef ROUTE_HUB_FINE
+        uint32_t t = fine_clock();
+#endif
+        pd_wait_ge(rh_one.base + RH_ONE_CNT + 4 * (r - 1), rh_one.events);
+#ifdef ROUTE_HUB_FINE
+        fine_add(rh_one.events, 2, t);
+        t = fine_clock();
+#endif
+        const uint32_t shift = r * RH_ACT_BYTES;
+        uint32_t src = one_slot(r, rh_one.events);
+        if constexpr (RR_ON(RR_LINK)) {
+            one_link(scratch, go_addr + shift, src, shift);  // flushed: the slot has been read
+#ifdef ROUTE_HUB_FINE
+            t = fine_clock();
+#endif
+        } else {
+            for (uint32_t i = 0; i < rh_one.n; ++i) {
+                mc(src, rh_one.dst[i] + shift, rh_one.bytes[i], false);
+                src += rh_one.bytes[i];
+            }
+#ifdef ROUTE_HUB_FINE
+            fine_add(rh_one.events, 3, t);
+            t = fine_clock();
+#endif
+            mc_go(scratch, go_addr + shift, value, false);  // flushed: the slot has been read
+        }
+        noc_semaphore_inc(rh_one.hub[r] | static_cast<uint64_t>(rh_one.base + RH_ONE_FREE), 1);
+#ifdef ROUTE_HUB_FINE
+        fine_add(rh_one.events, 4, t);
+#endif
+    }
+}
+// RR_TWO, hub 0's BRISC: the open event's descriptor for the NCRISC, then the posted count (before hub 0's own GO)
+[[maybe_unused]] static void __attribute__((noinline)) two_post(uint32_t go_addr, uint32_t value) {
+    const uint32_t e = rh_one.events, d = two_box() + TWO_DESC + TWO_DESC_BYTES * (e & 1);
+    if (e > 2) {
+        pd_wait_ge(rh_one.base + RH_TWO_DONE, e - 2);  // the NCRISC has served the event that used this descriptor
+    }
+    pd_store(d, rh_one.n);
+    pd_store(d + 4, value);
+    pd_store(d + 8, go_addr);
+    for (uint32_t i = 0; i < rh_one.n; ++i) {
+        pd_store(d + 12 + 4 * i, rh_one.dst[i]);
+        pd_store(d + 12 + 4 * ONE_PIECES + 4 * i, rh_one.bytes[i]);
+    }
+    pd_store(rh_one.base + RH_TWO_POST, e);
+}
+// RR_TWO, the BRISC's end of an event in mc_go: hub r >= 1's count on hub 0 (one_signal, true: no GO follows), or on hub 0 the
+// open event's post for the NCRISC (two_post) before hub 0's own GO.  One call a GO site, as one_signal's is without RR_TWO:
+// mc_go is inlined at every exchange, and the post's conditions there cost about 800 bytes of BRISC code.
+[[maybe_unused]] static bool __attribute__((noinline)) two_signal(uint32_t go_addr, uint32_t value) {
+    if (one_signal()) {
+        return true;
+    }
+    if (rh_one.open && rh_row == 0 && rh_one.rows > 1) {
+        two_post(go_addr, value);
+    }
+    return false;
+}
+// RR_TWO, hub 0's BRISC at the launch's end: the stop, the NCRISC's exit, then both words cleared for the next launch
+[[maybe_unused]] static void __attribute__((noinline)) two_stop() {
+    if (rh_row != 0 || rh_one.rows < 2) {
+        return;
+    }
+    pd_store(rh_one.base + RH_TWO_POST, rh_one.events | TWO_STOP);
+    while (pd_load(rh_one.base + RH_TWO_DONE) != TWO_EXIT) {
+    }
+    pd_store(rh_one.base + RH_TWO_POST, 0);
+    pd_store(rh_one.base + RH_TWO_DONE, 0);
 }
 #endif
 }  // namespace route_hub_dm
@@ -430,11 +1070,12 @@ static void __attribute__((noinline)) gr_write(uint32_t x, uint32_t cb) {
 
 struct RouteHub {
     template <uint32_t has_, uint32_t on_, uint32_t go_stride_, uint32_t done_sem0_, uint32_t input_sem_, uint32_t reads_sem_,
-              uint32_t prefetch_sem_, uint32_t proj_sem_, uint32_t qsa_sem_ = 0, uint32_t qsa_x_ = 0, uint32_t qsa_y_ = 0>
+              uint32_t prefetch_sem_, uint32_t proj_sem_, uint32_t qsa_sem_ = 0, uint32_t qsa_x_ = 0, uint32_t qsa_y_ = 0, uint32_t rows_ = 1>
     struct DmCTArgs {
         static constexpr uint32_t has = has_, on = on_, go_stride = go_stride_, done_sem0 = done_sem0_, input_sem = input_sem_;
         static constexpr uint32_t reads_sem = reads_sem_, prefetch_sem = prefetch_sem_, proj_sem = proj_sem_;
-        static constexpr uint32_t qsa_sem = qsa_sem_, qsa_x = qsa_x_, qsa_y = qsa_y_;
+        static constexpr uint32_t qsa_sem = qsa_sem_, qsa_x = qsa_x_, qsa_y = qsa_y_, rows = rows_;
+        static_assert(rows >= 1 && rows <= route_rows::RF_MAX_ROWS, "rows 1-5");
     };
     template <uint32_t has_, uint32_t on_>
     struct ComputeCTArgs {
@@ -463,8 +1104,41 @@ struct RouteHub {
             // compile-time go_stride: 11 covers the output projection, the step's 7 phases and the tail's 3)
             size_t arg_idx = args.base + 13 + 6 * args[12] + STEP_ARGS * n_steps;
             [[maybe_unused]] const uint32_t G = CT::go_stride;
+            // PD_CHAIN_LOG (full.py --chain-log N, a diagnostic build; its value: the log's 128 words from this hub's base, the last
+            // four steps' stamp words, which no launch of the one program reaches): running sums over the launches since the host
+            // zeroed the words, in clock ticks.  Word 0 the launches, 1 the sum of (this kernel's exit - its entry), 2 the sum of
+            // (entry - the launch before's exit), 3 the largest of those gaps and 9 the launch it came before, 4 and 7 the GDN
+            // launches' part of word 1 and their count, 5 and 8 the QSA launches' (a lead launch is in neither), 6 the last exit
+            // (0: none yet).  When the host wrote the launches of a step into word 10, word 11 is this launch's position in
+            // its step and words 16 + p and 72 + p add up the gap before position p and its residency (p < 56).
+            // Nothing else writes these words: a launch's stamps are its steps' 32 words each from STAMP_OFF, and the host writes
+            // the hub's ones and mask alone.
+#ifdef PD_CHAIN_LOG
+#if defined(COMPILE_FOR_BRISC)
+            static_assert(CT::rows == 1, "PD_CHAIN_LOG: a one-row launch");
+            const uint32_t pd_chain_in = static_cast<uint32_t>(pd_clock());
+#endif
+#endif
+            // PD_EDGE_STAMPS (full.py --edge-stamps, a diagnostic build): this kernel's own ends in the stamp words no phase takes
+#ifdef PD_EDGE_STAMPS
+#if defined(COMPILE_FOR_BRISC)
+            pd_store(base + STAMP_OFF + 4 * 27, static_cast<uint32_t>(pd_clock()));  // the kernel's entry, before its fabric connection opens
+#else
+            pd_store(base + STAMP_OFF + 4 * 24, static_cast<uint32_t>(pd_clock()));
+#endif
+#endif
             LineSender line;
-            line.open<RING>(rank, arg_idx);
+            if constexpr (CT::rows == 1) {
+                line.open<RING>(rank, arg_idx);
+            } else {  // rows > 1: this hub's arguments where the fabric's would start
+                rows_args(static_cast<uint32_t>(arg_idx));
+                if constexpr (RR_ON(RR_TURN)) {
+                    turn_args(static_cast<uint32_t>(arg_idx) + 6, base);
+                }
+                if constexpr (RR_ON(RR_ONE)) {
+                    one_args(static_cast<uint32_t>(arg_idx) + 6, base, CT::rows);
+                }
+            }
 #if defined(COMPILE_FOR_BRISC)
             n_rects = args[12];
             const uint32_t act = args[3];
@@ -493,12 +1167,23 @@ struct RouteHub {
                     noc_async_read_page(b, gamma, base + GAMMA_OFF + b * 4096);
                 }
             };
+            [[maybe_unused]] uint32_t ids_need = 0;  // rows > 1, hub 0: the other rows' tens so far
             uint32_t total[2] = {0, 0};
             uint32_t x = 0;
             auto exchange = [&](uint32_t kind, uint32_t s) {
-                const uint32_t src = base + X[kind].off + (s & 1) * 4 * X[kind].stride + rank * X[kind].stride;
+                const uint32_t src = base + X[kind].off + (s & 1) * 4 *
+#ifdef PD_PACK_TAIL
+                    (kind >= PROJ_X ? X3_STRIDE : X[kind].stride)
+#else
+                    X[kind].stride
+#endif
+                    + rank * X[kind].stride;
                 pd_store(nc_flag, x + 1);
-                send(line, x, src, X[kind].bytes, sems[x & 1]);
+                if constexpr (CT::rows == 1) {  // (this branch first: the closure's captures keep today's order)
+                    send(line, x, src, X[kind].bytes, sems[x & 1]);
+                } else {
+                    rows_handoff(base, x, src, X[kind].bytes, sems[x & 1]);
+                }
                 total[x & 1] += (RING - 1) * packets(X[kind].bytes);
                 pd_wait_ge(sems[x & 1], total[x & 1]);
                 ++x;
@@ -545,12 +1230,12 @@ struct RouteHub {
                 const uint32_t gx = base + X[PAIRS].off;  // the X3 slots (parity 0), free until the router phase
                 if (args[xa + 1]) {  // 0: the head cores wrote their rows into this slot before their handoffs (GDN_OUT_HUB)
                     for (uint32_t t = 0; t < 48; ++t) {  // gated value j goes to byte 2 j of this chip's slot
-                        noc_async_read(gated_t.get_noc_addr(t, 0), gx + rank * X3_STRIDE + 64 * t, 32);
-                        noc_async_read(gated_t.get_noc_addr(t, 512), gx + rank * X3_STRIDE + 64 * t + 32, 32);
+                        noc_async_read(gated_t.get_noc_addr(t, 0), gx + rank * X[GATED_X].stride + 64 * t, 32);
+                        noc_async_read(gated_t.get_noc_addr(t, 512), gx + rank * X[GATED_X].stride + 64 * t + 32, 32);
                     }
                 }
                 (void)attn_t;
-            } else {
+            } else if ((CT::rows == 1 && !PD_ATTN_IN_PLACE) || args[xa + 1] > 1) {  // 0 or 1: a QSA hub of the launch handed the row over (the header)
                 for (uint32_t t = 0; t < 20; ++t) {  // value j of the attention output goes to byte 2 j of its slab
                     noc_async_read(attn_t.get_noc_addr(t, 0), base + ATTN_OFF + 64 * t, 32);
                     noc_async_read(attn_t.get_noc_addr(t, 512), base + STAGE_OFF + 64 * t, 32);
@@ -562,6 +1247,9 @@ struct RouteHub {
             if (!RH_ON(F_INPUT)) {
                 fetch_gamma(0);
             }
+#ifdef ROUTE_HUB_FINE
+            fine_start(base + STAMP_OFF + 128 * n_steps);  // after every step's stamp words (32 a step at most)
+#endif
             for (uint32_t s = 0; s < n_steps; ++s) {
                 const pd_blocks::Args xs{args.base + xa + s * STEP_ARGS};  // this step's arguments
                 rh_flags = xs[A_FLAGS];
@@ -572,7 +1260,12 @@ struct RouteHub {
                 tail_open = false;
                 volatile tt_l1_ptr uint32_t* stamp = reinterpret_cast<volatile tt_l1_ptr uint32_t*>(base + STAMP_OFF + 4 * STAMP_WORDS * s);
                 uint32_t at = 0;
+#if defined(ROUTE_LEAN_STAMPS)
+                auto mark = [&]() {};
+                (void)at;
+#else
                 auto mark = [&]() { stamp[at++] = static_cast<uint32_t>(pd_clock()); };
+#endif
                 const uint32_t g0 = G * s + PRE;
                 const uint32_t x3 = base + X3_OFF + (s & 1) * 4 * X3_STRIDE;
                 const uint32_t gxs = base + X[PAIRS].off + (s & 1) * 4 * X3_STRIDE;  // its gated values' X3 slots
@@ -589,8 +1282,8 @@ struct RouteHub {
                     if (RH_ON(F_OUT)) {
                         const auto gated_s = TensorAccessor(gated_args, xs[1], 2048);
                         for (uint32_t t = 0; t < 48; ++t) {
-                            noc_async_read(gated_s.get_noc_addr(t, 0), gxs + rank * X3_STRIDE + 64 * t, 32);
-                            noc_async_read(gated_s.get_noc_addr(t, 512), gxs + rank * X3_STRIDE + 64 * t + 32, 32);
+                            noc_async_read(gated_s.get_noc_addr(t, 0), gxs + rank * X[GATED_X].stride + 64 * t, 32);
+                            noc_async_read(gated_s.get_noc_addr(t, 512), gxs + rank * X[GATED_X].stride + 64 * t + 32, 32);
                         }
                     } else {
                         const auto attn_s = TensorAccessor(gamma_args, xs[1], 2048);  // a QSA layer's output
@@ -601,6 +1294,9 @@ struct RouteHub {
                     }
                 }
                 mark();  // start
+#if defined(ROUTE_LEAN_STAMPS)
+                stamp[0] = static_cast<uint32_t>(pd_clock());
+#endif
                 noc_async_read_barrier();
                 invalidate_l1_cache();
                 {
@@ -609,7 +1305,7 @@ struct RouteHub {
                             pd_store(to + 4 * i, *reinterpret_cast<volatile tt_l1_ptr uint32_t*>(from + 4 * i));
                         }
                     };
-                    if (!RH_ON(F_OUT)) {
+                    if (!RH_ON(F_OUT) && !((CT::rows > 1 || PD_ATTN_IN_PLACE) && xs[1] == 1)) {  // 1: the QSA hub wrote the row in place
                         for (uint32_t t = 0; t < 20; ++t) {
                             half(base + STAGE_OFF + 64 * t, base + ATTN_OFF + 64 * t + 32);
                         }
@@ -625,12 +1321,26 @@ struct RouteHub {
                 }
                 if (!RH_ON(F_LEAD)) {
                     if (RH_ON(F_OUT)) {
-                        exchange(PAIRS, s);  // every chip's gated values
+                        exchange(GATED_X, s);  // every chip's gated values
+#ifdef ROUTE_HUB_FINE
+                        fine_mark(0);
+#endif
+                        #ifdef PD_PACK_GDN
+                        mc(gxs, act + ACT_U, 6144);
+                        mc(gxs + 6144, act + ACT_U + 6144, 6144);
+#else
                         for (uint32_t c = 0; c < RING; ++c) {
                             mc(gxs + c * X3_STRIDE, act + ACT_U + c * 3072, 3072);
                         }
+                        #endif
                         mc_go(scratch, go_addr, G * s + 1);
+#ifdef ROUTE_HUB_FINE
+                        fine_mark(1);
+#endif
                         pd_wait_ge(get_semaphore(CT::done_sem0 + 6), need[6] += xs[A_OUT_CORES]);  // the partial rows are in
+#ifdef ROUTE_HUB_FINE
+                        fine_mark(2);
+#endif
 #ifdef CHECK_STEPS
                         // A checked build keeps the attention output for the host: the four partial slabs summed in soft float, as fp32 at
                         // the attention slab's place (not used with GDN_OUT).  The partial rows themselves are overwritten later in the step.
@@ -648,6 +1358,11 @@ struct RouteHub {
                     for (uint32_t p = 0; p < PAIRS; ++p) {
                         const uint32_t x12 = base + X[p].off + (s & 1) * 4 * X12_STRIDE;
                         cb_wait_front(CB_U, 4);
+#ifdef ROUTE_HUB_FINE
+                        if (p == 0) {
+                            fine_mark(3);
+                        }
+#endif
                         mc(get_read_ptr(CB_U), act + ACT_U, 8192);
                         mc_go(scratch, go_addr, g0 + 2 * p + 1);
                         mark();  // u out
@@ -691,8 +1406,13 @@ struct RouteHub {
                     exchange(PAIRS, s);
                     token();
                     mark();  // X3
-                    for (uint32_t c = 0; c < RING; ++c) {
-                        mc(x3 + c * X3_STRIDE, act + ACT_H + c * 1280, 1280);
+                    if constexpr (CT::rows > 1 && RR_ON(RR_H1)) {  // the four chips' slices side by side here, then one multicast (h_cat)
+                        h_cat(x3, self, base);
+                        mc(base + RH_HCAT, act + ACT_H, RING * 1280);
+                    } else {
+                        for (uint32_t c = 0; c < RING; ++c) {
+                            mc(x3 + c * X3_STRIDE, act + ACT_H + c * 1280, 1280);
+                        }
                     }
                     mc_go(scratch, go_addr, g0 + PH - 3);
                     cb_wait_front(CB_LOG, 1);
@@ -715,8 +1435,31 @@ struct RouteHub {
                     }
                     pd_store(base + SCIN_OFF + 4 * 16, logits[512]);
                     cb_pop_front(CB_LOG, 1);
-                    mc(base + IDS_OFF, act + ACT_IDS, 64);
-                    mc_go(scratch, go_addr, g0 + PH - 2);
+                    if constexpr (CT::rows > 1 && !RR_ON(RR_UNION)) {
+                        // rows: the experts phase streams the union of the rows' tens (mr_union.h), which hub 0 merges and multicasts
+                        // after the rows' regions with that phase's GO, its alone; another hub sends its ten to hub 0.  With RR_UNION
+                        // (route_reduce.hpp) every hub sends its ten to its row's ids words with its GO, as one row's does (the else
+                        // branch), and the streamers merge the tens themselves
+                        if (rh_row != 0) {
+                            noc_async_write(base + IDS_OFF, rh_hub0 | static_cast<uint64_t>(base + RH_UIN + 64 * rh_row), 64);
+                            noc_async_writes_flushed();
+                            noc_semaphore_inc(rh_hub0 | static_cast<uint64_t>(base + RH_IDS), 1);
+                        } else {
+                            static uint32_t rows_seen[128];
+                            for (uint32_t i = 0; i < 10; ++i) {
+                                pd_store(base + RH_UIN + 4 * i, ids[i]);
+                            }
+                            pd_wait_ge(base + RH_IDS, ids_need += CT::rows - 1);
+                            invalidate_l1_cache();
+                            mr_merge(reinterpret_cast<const uint32_t*>(base + RH_UIN), CT::rows, 16, reinterpret_cast<volatile uint32_t*>(base + RH_UOUT),
+                                     rows_seen);
+                            mc(base + RH_UOUT, rh_union, 256, false);  // hub 0's alone: no turn (RR_TURN)
+                            mc_go(scratch, go_addr, g0 + PH - 2, false);
+                        }
+                    } else {
+                        mc(base + IDS_OFF, act + ACT_IDS, 64);
+                        mc_go(scratch, go_addr, g0 + PH - 2);
+                    }
                     token();
                     mark();  // ids out
                     cb_wait_front(CB_SC, 2);
@@ -737,12 +1480,21 @@ struct RouteHub {
                         }
                     }
                     cb_pop_front(CB_SC, 2);
+                    #ifdef PD_EARLY_GU
+                    // No expert can signal before all router arrivals: its weights require the ID GO.
+                    pd_wait_ge(done[2], need[2] += cores[3]);
+#else
                     pd_wait_ge(done[3], need[3] += cores[3]);
+#endif
                     token();
                     mark();  // gate|up gathered
                     cb_wait_front(CB_HP, 1);
                     mc(get_read_ptr(CB_HP), act + ACT_HP, 2048);
                     mc_go(scratch, go_addr, g0 + PH - 1);
+                    #ifdef PD_EARLY_GU
+                    pd_wait_ge(done[3], need[3] += cores[3]);
+                    token();
+#endif
                     cb_wait_front(CB_HP, 2);
                     mc(get_read_ptr(CB_HP) + 2048, act + ACT_HP + 2048, 2048);
                     mc_go(scratch, go_addr, g0 + PH);
@@ -755,6 +1507,14 @@ struct RouteHub {
                     mark();  // X4
                     cb_wait_front(CB_XO, 4);
                     mark();  // residual written
+#ifdef PD_TAIL_EARLY
+                    // PD_TAIL_EARLY (full.py --hub-tail-early): the tail's read takes the new residual from CB_XO, which is packed by now, so the
+                    // compute starts it here, beside the copies of the residual below, and not after them
+                    if (RH_ON(F_TAIL) && xs[5]) {
+                        token();
+                    }
+#endif
+#ifndef PD_NO_KEEP  // PD_NO_KEEP (full.py --hub-no-keep): no copy for the host (oneshot.hub_view reads stale slots)
                     {  // keep every step's residual where the host reads it, the region's slots in turn (today's for up to KEEP_SLOTS steps)
                         const uint32_t keep = s % KEEP_SLOTS;
                         noc_async_write(get_read_ptr(CB_XO), self | static_cast<uint64_t>(base + XOUT_OFF + keep * 8192), 8192);
@@ -764,6 +1524,7 @@ struct RouteHub {
                         }
                         noc_async_write_barrier();
                     }
+#endif
 #ifdef CHECK_STEPS
                     {  // a checksum of every step's new residual (the 640 values of each branch)
                         invalidate_l1_cache();
@@ -796,10 +1557,22 @@ struct RouteHub {
                     if (xs[5]) {  // the next layer's attention GR read, on the residual just written
                         const auto blk_t = TensorAccessor(gamma_args, xs[5], 2048);
                         const uint32_t x12 = base + X[PAIRS + 2].off + (s & 1) * 4 * X12_STRIDE;
+#ifdef PD_TAIL_EARLY
+                        if (RH_ON(F_LEAD)) {  // a lead step writes no residual: its tail's token is still here
+                            token();
+                        }
+#else
                         token();
+#endif
                         cb_wait_front(CB_U, 4);
+#ifdef ROUTE_HUB_FINE
+                        fine_mark(4);
+#endif
                         mc(get_read_ptr(CB_U), act + ACT_U, 8192);
                         mc_go(scratch, go_addr, g0 + PH + 1);
+#ifdef ROUTE_HUB_FINE
+                        fine_mark(5);
+#endif
                         cb_wait_front(CB_SS, 4);
                         invalidate_l1_cache();
                         for (uint32_t b = 0; b < 4; ++b) {
@@ -807,6 +1580,9 @@ struct RouteHub {
                         }
                         cb_pop_front(CB_SS, 4);
                         pd_wait_ge(done[0], need[0] += cores[0]);
+#ifdef ROUTE_HUB_FINE
+                        fine_mark(6);
+#endif
                         exchange(PAIRS + 2, s);
                         token();
                         mark();  // tail X12
@@ -823,18 +1599,39 @@ struct RouteHub {
                             // stores below (read only by later launches and by the QSA hub's signal) are written while the streamers compute
                             if (xs[6]) {
                                 const uint32_t x3t = base + X[PAIRS].off + (s & 1) * 4 * X3_STRIDE;  // the X3 slots of this step's parity
+                                #ifdef PD_PACK_TAIL
+                                noc_async_write(get_read_ptr(CB_BLK), self | static_cast<uint64_t>(x3t + rank * 1280), 1280);
+                                noc_async_write_barrier();
+                                exchange(PROJ_X, s);
+                                mc(x3t, act + ACT_H, RING * 1280);
+#else
                                 noc_async_write(get_read_ptr(CB_BLK), self | static_cast<uint64_t>(x3t + rank * X3_STRIDE), 1280);
                                 noc_async_write_barrier();
                                 exchange(PAIRS, s);
-                                for (uint32_t c = 0; c < RING; ++c) {
-                                    mc(x3t + c * X3_STRIDE, act + ACT_H + c * 1280, 1280);
+                                if constexpr (CT::rows > 1 && RR_ON(RR_H1)) {  // as the step's h
+                                    h_cat(x3t, self, base);
+                                    mc(base + RH_HCAT, act + ACT_H, RING * 1280);
+                                } else {
+                                    for (uint32_t c = 0; c < RING; ++c) {
+                                        mc(x3t + c * X3_STRIDE, act + ACT_H + c * 1280, 1280);
+                                    }
                                 }
+                                #endif
                                 mc_go(scratch, go_addr, g0 + PH + 3);
                             }
                         }
-                        for (uint32_t t = 0; t < 20; ++t) {
-                            noc_async_write(get_read_ptr(CB_BLK) + 64 * t, blk_t.get_noc_addr(t, 0), 32);
-                            noc_async_write(get_read_ptr(CB_BLK) + 64 * t + 32, blk_t.get_noc_addr(t, 512), 32);
+#ifdef PD_QSA_RELAY
+                        // The existing tail write barrier completes the packed transfer before QSA launches.
+                        if (!RH_ON(F_PROJ)) {
+                            const uint64_t to = get_noc_addr(PD_RELAY_X, PD_RELAY_Y, base + PD_RELAY_XIN + rank * 1280);
+                            noc_async_write(get_read_ptr(CB_BLK), to, 1280);
+                        } else
+#endif
+                        {
+                            for (uint32_t t = 0; t < 20; ++t) {
+                                noc_async_write(get_read_ptr(CB_BLK) + 64 * t, blk_t.get_noc_addr(t, 0), 32);
+                                noc_async_write(get_read_ptr(CB_BLK) + 64 * t + 32, blk_t.get_noc_addr(t, 512), 32);
+                            }
                         }
                         cb_wait_front(CB_INJ, 1);
                         invalidate_l1_cache();
@@ -866,12 +1663,73 @@ struct RouteHub {
                 if (!RH_ON(F_LEAD)) {
                     cb_pop_front(CB_XO, 4);
                 }
+#if defined(ROUTE_LEAN_STAMPS)
+                stamp[1] = static_cast<uint32_t>(pd_clock());  // the step's end
+#endif
                 pd_store(base + 4, s + 1);
             }
             if (tail_open) {  // the compute acknowledges the last tail's injection page once it is copied (the block drains what it sets up)
                 token();
             }
             mc_go(scratch, go_addr, 0);  // every streamer is past its last GO wait: the next launch starts from zero
+            if constexpr (CT::rows > 1) {
+                rows_handoff(base, x, 0, 0, 0);  // this row's stop: the fabric core is done with it
+                pd_store(base + RH_IDS, 0);  // hub 0's count (every other row's ten has come)
+                if constexpr (RR_ON(RR_TURN)) {
+                    pd_store(base + RH_TURN, 0);  // every turn the hub before passes has come: this hub's last event waited for it
+                }
+                if constexpr (RR_ON(RR_ONE)) {
+                    if constexpr (RR_ON(RR_TWO)) {
+                        two_stop();  // hub 0: the NCRISC is through every event it took, and has left
+                    }
+                    one_end();  // hub 0's counts and hub r's free count, once every event of the launch is through
+                }
+#ifdef ROUTE_P1_RESTORE
+                // P_R's end leaves P_1's words as P_1 expects them (b1/ROWS_PROGRAM.md 3.3, rule 2 the other way).  The activation
+                // rows lie over three of them: on CTRL (hub 0) the five rankers' done words of today's layout, P1_TOP_OFF + 128 q +
+                // 124, which P_1's route hub waits for after the logits; on hub 2 the one-row QSA hub's scaler tile, P1_QH_ONES,
+                // which its compute reads and nothing in a one-row launch writes, and its nine slots, P1_QS_SLOT, which its compute
+                // reads as whole fp32 tiles of which a one-row launch writes some rows (the padding stays).  With RR_ONE hub 0 sent every
+                // row's multicasts (with RR_TWO its NCRISC sends some, then its write barrier before the exit two_stop waited
+                // for), so once they are acknowledged nothing of this launch lands there again: hub 0 zeroes its five
+                // words, writes hub 2's tile as QsaStep.reset does (its own ONES tile, the same bytes, then 2,048 zeros) and zeroes
+                // the slots (row R - 1's GO word among them from three rows, zero at this point already).  It stamps the restore's
+                // start and end in the two words after the launch's step stamps and ROUTE_HUB_FINE's words (P1_STAMP_SKIP; written
+                // with or without it), which nothing reads but a probe.
+                static_assert(RR_ON(RR_ONE), "ROUTE_P1_RESTORE: hub 0 must send the activation rows' multicasts (RR_ONE)");
+                static_assert(P1_QS_SLOT % 16 == 0 && P1_QS_SLOT_BYTES % 512 == 0, "hub 2's slots go out 512 zero bytes a write");
+                constexpr uint32_t P1_STAMP_SKIP = 4 * (8 + 5 * 12);
+#ifdef ROUTE_HUB_FINE
+                static_assert(P1_STAMP_SKIP == 4 * FINE_WORDS, "P_1's restore stamps follow the fine stamps' words");
+#endif
+#ifdef ROUTE_RESTORE_LAST
+                // ROUTE_RESTORE_LAST: the restore runs in the launches whose step flags carry bit 7 alone (the host sets it
+                // on hub 0 in a verify pass's last launch): the words are P_1's, and no P_1 launch runs inside a pass.
+                if (rh_row == 0 && (rh_flags & 128u) != 0) {
+#else
+                if (rh_row == 0) {
+#endif
+                    const uint32_t t0 = static_cast<uint32_t>(pd_clock());
+                    noc_async_write_barrier();
+                    for (uint32_t q = 0; q < RANK_PARTS; ++q) {
+                        pd_store(base + P1_TOP_OFF + 128 * q + 124, 0);
+                    }
+                    const uint64_t ones = get_noc_addr(P1_HUB2_X, P1_HUB2_Y, base + P1_QH_ONES);
+                    noc_async_write(base + ONES_OFF, ones, 2048);
+                    for (uint32_t k = 0; k < 4; ++k) {
+                        noc_async_write(MEM_ZEROS_BASE, ones + 2048 + 512 * k, 512);
+                    }
+                    const uint64_t slots = get_noc_addr(P1_HUB2_X, P1_HUB2_Y, base + P1_QS_SLOT);
+                    for (uint32_t k = 0; k < P1_QS_SLOT_BYTES / 512; ++k) {
+                        noc_async_write(MEM_ZEROS_BASE, slots + 512 * k, 512);
+                    }
+                    noc_async_write_barrier();
+                    const uint32_t at = base + STAMP_OFF + 128 * n_steps + P1_STAMP_SKIP;
+                    pd_store(at, t0);
+                    pd_store(at + 4, static_cast<uint32_t>(pd_clock()));
+                }
+#endif
+            }
             for (uint32_t q = 0; q < RANK_PARTS; ++q) {
                 pd_store(base + TOP_OFF + 128 * q + 124, 0);
             }
@@ -882,6 +1740,9 @@ struct RouteHub {
             // second X12 region) with a tail, then the projection's gather (the X3 slots again) with a projection
             const uint32_t xa = 13 + 6 * args[12];
             uint32_t rh_flags = 0;
+            if constexpr (CT::rows > 1 && RR_ON(RR_TWO)) {  // the rectangles the NCRISC sends its rows' parts to (two_serve)
+                two_args(args.base + 13, args[12]);
+            }
             for (uint32_t s = 0, x = 0; s < n_steps; ++s) {
             const pd_blocks::Args xs{args.base + xa + s * STEP_ARGS};
             rh_flags = xs[A_FLAGS];
@@ -889,22 +1750,92 @@ struct RouteHub {
             const bool lead = RH_ON(F_LEAD);  // a lead step: the tail read's exchange and the projection's gather only
             const uint32_t nx = (lead ? 0 : PRE + NX) + (RH_ON(F_TAIL) && xs[5] ? 1 : 0) + (RH_ON(F_PROJ) && xs[6] ? 1 : 0);
             for (uint32_t slot = 0; slot < nx; ++slot, ++x) {
-                const uint32_t kind = lead ? (slot == 0 ? PAIRS + 2 : PAIRS) : slot < PRE ? PAIRS : slot - PRE <= PAIRS + 2 ? slot - PRE : PAIRS;
+                const uint32_t kind = lead ? (slot == 0 ? PAIRS + 2 : PROJ_X) : slot < PRE ? GATED_X : slot - PRE <= PAIRS + 2 ? slot - PRE : PROJ_X;
                 if (kind == PAIRS + 1) {  // between X3 and X4: this RISC's range of the logits
-                    pd_wait_ge(base + 32, s + 1);
+                    if constexpr (CT::rows > 1 && RR_ON(RR_TWO)) {  // hub 0 serves the posted events while it waits (two_wait)
+                        two_wait(base + 32, s + 1);
+                    } else {
+                        pd_wait_ge(base + 32, s + 1);
+                    }
                     invalidate_l1_cache();
                     rank_part(reinterpret_cast<const uint32_t*>(pd_load(base + 36)), 3, base + TOP_OFF, s + 1);
                 }
-                pd_wait_ge(nc_flag, x + 1);
-                const uint32_t src = base + X[kind].off + (s & 1) * 4 * X[kind].stride + rank * X[kind].stride;
-                send(line, x, src, X[kind].bytes, sems[x & 1]);
+                if constexpr (CT::rows > 1 && RR_ON(RR_TWO)) {  // hub 0 serves the posted events while it waits (two_wait)
+                    two_wait(nc_flag, x + 1);
+                } else {
+                    pd_wait_ge(nc_flag, x + 1);
+                }
+                const uint32_t src = base + X[kind].off + (s & 1) * 4 *
+#ifdef PD_PACK_TAIL
+                    (kind >= PROJ_X ? X3_STRIDE : X[kind].stride)
+#else
+                    X[kind].stride
+#endif
+                    + rank * X[kind].stride;
+                if constexpr (CT::rows == 1) {  // rows > 1: the fabric core sends
+                    send(line, x, src, X[kind].bytes, sems[x & 1]);
+                }
             }
             }
             pd_store(nc_flag, 0);  // after the last exchange this RISC waited for
             pd_store(base + 32, 0);  // after the last step's ranking
+            if constexpr (CT::rows > 1 && RR_ON(RR_TWO)) {
+                two_finish();  // hub 0: every event until the BRISC's stop
+            }
 #endif
-            line.close();
+#ifdef PD_EDGE_STAMPS
+#if defined(COMPILE_FOR_BRISC)
+            pd_store(base + STAMP_OFF + 4 * 23, static_cast<uint32_t>(pd_clock()));  // every step done (the NCRISC: every exchange sent), before the connection closes
+#else
+            pd_store(base + STAMP_OFF + 4 * 22, static_cast<uint32_t>(pd_clock()));
+#endif
+#endif
+            if constexpr (CT::rows == 1) {
+                line.close();
+            }
             noc_async_full_barrier();
+#ifdef PD_EDGE_STAMPS
+#if defined(COMPILE_FOR_BRISC)
+            pd_store(base + STAMP_OFF + 4 * 26, static_cast<uint32_t>(pd_clock()));  // the kernel's exit
+#else
+            pd_store(base + STAMP_OFF + 4 * 25, static_cast<uint32_t>(pd_clock()));
+#endif
+#endif
+#ifdef PD_CHAIN_LOG
+#if defined(COMPILE_FOR_BRISC)
+            {
+                volatile tt_l1_ptr uint32_t* chain = reinterpret_cast<volatile tt_l1_ptr uint32_t*>(base + PD_CHAIN_LOG);
+                const uint32_t out = static_cast<uint32_t>(pd_clock()) | 1u;  // never 0: 0 is no launch yet
+                const uint32_t inside = out - pd_chain_in, before = chain[6], per = chain[10], pos = chain[11];
+                const bool own = pos < per && pos < 56;
+                if (before != 0) {
+                    const uint32_t gap = pd_chain_in - before;
+                    chain[2] = chain[2] + gap;
+                    if (gap > chain[3]) {
+                        chain[3] = gap;
+                        chain[9] = chain[0];
+                    }
+                    if (own) {
+                        chain[16 + pos] = chain[16 + pos] + gap;
+                    }
+                }
+                chain[0] = chain[0] + 1;
+                chain[1] = chain[1] + inside;
+                if (RH_ON(F_OUT)) {  // a GDN layer's launch
+                    chain[4] = chain[4] + inside;
+                    chain[7] = chain[7] + 1;
+                } else if (!RH_ON(F_LEAD)) {  // a QSA layer's
+                    chain[5] = chain[5] + inside;
+                    chain[8] = chain[8] + 1;
+                }
+                if (own) {
+                    chain[72 + pos] = chain[72 + pos] + inside;
+                }
+                chain[11] = pos + 1 < per ? pos + 1 : 0;
+                chain[6] = out;
+            }
+#endif
+#endif
         }
 #elif defined(COMPILE_FOR_TRISC)
         static FORCE_INLINE void run(Args args) {
@@ -1015,6 +1946,9 @@ struct RouteHub {
                 // ---- 6. gate|up partials and the score vector landed: h' = score silu(g) u, 11 experts x 160, two slabs ----
                 await();
                 for (uint32_t t = 0; t < 2; ++t) {
+#ifdef PD_EARLY_GU
+                    if (t == 1) { await(); }
+#endif
                     fpu_sums();
                     tile_regs_acquire();
                     fpu_sum4(base + GU_OFF + t * 4096, GU_STRIDE, 0);

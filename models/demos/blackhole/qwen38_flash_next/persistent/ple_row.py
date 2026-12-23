@@ -7,7 +7,7 @@ tilizes it (``ttnn.to_layout``: one program on one core, 25 µs in the step's pr
 into the replicated BF16 TILE [1, 1, 1, 2560] row that the key and value linears read (35 µs).  Both are data movement: the
 gathered tile is the host's row in row 0 and zeros in rows 1 to 31.  Here the host writes that tile itself, replicated on
 every chip, and the body starts at the two linears, which read it as they read the gather's output (the same shape, layout,
-memory config and topology, so the same matmul programs and the same bits).  From the key on, the body is the fused PLE's
+and topology). The persistent projection reads both faces directly from interleaved L1. The stock linears keep DRAM.  From the key on, the body is the fused PLE's
 ``_body`` unchanged.
 
 Scope: the decode path of ``full.py`` (``prepare_decode_input`` and ``ple_layer_fused``); the MTP rows path and serving keep
@@ -29,11 +29,43 @@ FULL_SHAPE = (1, 1, 1, pm.EMBEDDING_WIDTH)
 PROJECT = None
 
 
+def _paired_gate(module, key, query, value):
+    """One K/Q pair per rank, alternating tiles. Stride two preserves rank and reduction order."""
+    def gather(local):
+        local.update_tensor_topology(query.tensor_topology())
+        module.mesh_contract.validate_tensor(local, placement=TensorPlacement.HIDDEN_SHARDED, shard_dim=3)
+        result = ttnn.all_gather(local, dim=3, cluster_axis=fple.TP_AXIS, memory_config=ttnn.DRAM_MEMORY_CONFIG)
+        ttnn.deallocate(local)
+        module.mesh_contract.validate_tensor(result, placement=TensorPlacement.REPLICATED)
+        return result
+
+    if fple.FOLD_STATS:  # the stats tiles' all-gather inside the stats program
+        stats = fple.stats_gather(key, query=query)
+        module.mesh_contract.validate_tensor(stats, placement=TensorPlacement.REPLICATED)
+    else:
+        stats = gather(fple.stats(key, query=query))
+    if fple.FOLD_NORMS:  # both normalized blocks' all-gather inside the normalize program
+        both = fple.normalize_gather(
+            key, stats, module.weights.norm_key, query=query, query_weight=module.weights.norm_query
+        )
+        ttnn.deallocate(stats)
+        module.mesh_contract.validate_tensor(both, placement=TensorPlacement.REPLICATED)
+    else:
+        normalized = fple.normalize(
+            key, stats, module.weights.norm_key, query=query, query_weight=module.weights.norm_query
+        )
+        ttnn.deallocate(stats)
+        both = gather(normalized)
+    gated = fple.gate(both, None, value)
+    ttnn.deallocate(both)
+    return gated
+
+
 def is_full_row(tensor) -> bool:
     return tuple(tensor.shape) == FULL_SHAPE and tensor.layout == ttnn.TILE_LAYOUT and tensor.dtype == ttnn.bfloat16
 
 
-def body_from_full_row(module, residual_rows, prepared, state, *, inject_residual=None):
+def body_from_full_row(module, residual_rows, prepared, state, *, inject_residual=None, pair_norms=False):
     """``fused/ple._body`` from the key and value linears on: their input is the host's replicated tile (kept: the host
     rewrites it for the next token), not a tilized and gathered copy of the shards."""
 
@@ -58,19 +90,22 @@ def body_from_full_row(module, residual_rows, prepared, state, *, inject_residua
     if not persistent:
         pm._deallocate(key_flat)
     module._validate_residual(key, label="PLE key projection")
-    # fused/ple._body from here, unchanged
-    key_norm = fple._group_norm(module, key, module.weights.norm_key)
-    query_norm = fple._group_norm(module, residual_rows, module.weights.norm_query)
-    ttnn.deallocate(key)
-    key_global = ttnn.all_gather(key_norm, dim=3, cluster_axis=fple.TP_AXIS, memory_config=ttnn.DRAM_MEMORY_CONFIG)
-    query_global = ttnn.all_gather(query_norm, dim=3, cluster_axis=fple.TP_AXIS, memory_config=ttnn.DRAM_MEMORY_CONFIG)
-    ttnn.deallocate(key_norm)
-    ttnn.deallocate(query_norm)
-    for tensor in (key_global, query_global):
-        module.mesh_contract.validate_tensor(tensor, placement=TensorPlacement.REPLICATED)
-    gated = fple.gate(key_global, query_global, value)
-    ttnn.deallocate(key_global)
-    ttnn.deallocate(query_global)
+    if pair_norms:
+        gated = _paired_gate(module, key, residual_rows, value)
+        ttnn.deallocate(key)
+    else:
+        key_norm = fple._group_norm(module, key, module.weights.norm_key)
+        query_norm = fple._group_norm(module, residual_rows, module.weights.norm_query)
+        ttnn.deallocate(key)
+        key_global = ttnn.all_gather(key_norm, dim=3, cluster_axis=fple.TP_AXIS, memory_config=ttnn.DRAM_MEMORY_CONFIG)
+        query_global = ttnn.all_gather(query_norm, dim=3, cluster_axis=fple.TP_AXIS, memory_config=ttnn.DRAM_MEMORY_CONFIG)
+        ttnn.deallocate(key_norm)
+        ttnn.deallocate(query_norm)
+        for tensor in (key_global, query_global):
+            module.mesh_contract.validate_tensor(tensor, placement=TensorPlacement.REPLICATED)
+        gated = fple.gate(key_global, query_global, value)
+        ttnn.deallocate(key_global)
+        ttnn.deallocate(query_global)
     if not persistent:
         ttnn.deallocate(value)
     gated.update_tensor_topology(residual_rows.tensor_topology())
@@ -88,6 +123,7 @@ class FullRow:
 
     def __init__(self, model):
         self.model = model
+        self.pair_norms = False
         self._saved = None
 
     def install(self):
@@ -101,7 +137,9 @@ class FullRow:
 
         def body(module, residual_rows, prepared, state, *, inject_residual=None):
             if is_full_row(prepared.embedding_sharded):
-                return body_from_full_row(module, residual_rows, prepared, state, inject_residual=inject_residual)
+                return body_from_full_row(
+                    module, residual_rows, prepared, state, inject_residual=inject_residual, pair_norms=self.pair_norms
+                )
             return original_body(module, residual_rows, prepared, state, inject_residual=inject_residual)
 
         for module in modules:
@@ -110,8 +148,10 @@ class FullRow:
             def upload(embedding: torch.Tensor, _mesh=mesh, _module=module):
                 if tuple(embedding.shape) != (1, 1, pm.EMBEDDING_WIDTH) or embedding.dtype != torch.bfloat16:
                     raise RuntimeError(f"host PLE lookup must return BF16 [1,1,{pm.EMBEDDING_WIDTH}]")
+                # The projection hook is installed after FullRow. Choose at upload time.
+                target = ttnn.L1_MEMORY_CONFIG if PROJECT is not None else ttnn.DRAM_MEMORY_CONFIG
                 tensor = ttnn.from_torch(embedding.reshape(FULL_SHAPE).contiguous(), dtype=ttnn.bfloat16, layout=ttnn.TILE_LAYOUT,
-                                         device=_mesh, memory_config=ttnn.DRAM_MEMORY_CONFIG, mesh_mapper=ttnn.ShardTensor2dMesh(_mesh, mesh_shape=pm.MESH_SHAPE, dims=(None, None)))  # (1, 4), as the contract wants
+                                         device=_mesh, memory_config=target, mesh_mapper=ttnn.ShardTensor2dMesh(_mesh, mesh_shape=pm.MESH_SHAPE, dims=(None, None)))  # (1, 4), as the contract wants
                 _module._validate_prepared_row(tensor, label="PLE upload")
                 return tensor
 

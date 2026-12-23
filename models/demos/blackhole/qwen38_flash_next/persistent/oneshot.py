@@ -142,7 +142,12 @@ class LaunchWeights(fl.Weights):
 
     def fixed(self, chip: int) -> dict:
         f = dict(super().fixed(chip))
-        if self.with_proj:
+        if self.with_proj == 2:
+            from models.demos.blackhole.qwen38_flash_next.persistent import qlayer
+            if not hasattr(self, "_front"):
+                self._front = qlayer.LayerWeights(self.launch_layer + 1)
+            f[("prj", 0)] = np.ascontiguousarray(self._front.ordered(chip).T)
+        elif self.with_proj:
             f[("prj", 0)] = gdn_projection(self.launch_layer + 1, chip)
         if self.with_out:  # 48 K-tiles a source chip, and two of zeros: a unit is 50 tiles, a whole number of the reader's chunks
             m = gdn_out(self.launch_layer, chip)
@@ -174,6 +179,8 @@ def launch_plan(tail: bool, proj: bool, out: bool, helpers: int = 0):
 
     plan = [list(p) for p in (proj_plan(helpers) if proj else tail_plan() if tail else fl.fixed_plan(1))]
     plan += [[] for _ in range(fl.S + helpers - len(plan))]
+    if proj == 2:
+        plan = [[item for item in p if item[0] != 7 or item[2][0][1] < 120] for p in plan]
     if out:
         pre = [[] for _ in plan]
         for i in range(2 * fl.S):
@@ -245,7 +252,7 @@ def lead_plan(helpers: int = 0):
 UNIFORM_COUNTS = 7  # with uniform: the compute's phase counts are always phases 0-3, the tail's 5 and 6, and 7 (the projection's)
 
 
-def core_lists(plan, j: int, tail: bool, proj: bool, pre: bool, region: dict, lead: bool = False) -> tuple[list, list, list]:
+def core_lists(plan, j: int, tail: bool, proj: bool, pre: bool, region: dict, lead: bool = False, early_gu: bool = False) -> tuple[list, list, list]:
     """Streamer ``j``'s units by phase (0-3, then 5 and 6 with the tail, then 7 with the projection), its output projection's
     units (``pre``), and its writer's outputs ((offset, word) pairs), as ``OneShot.pieces`` passes them.  ``lead``: a lead
     launch's (``lead_plan``): no experts and no shared down, so none of their outputs.  A helper core (``j >= S``) has none
@@ -263,14 +270,27 @@ def core_lists(plan, j: int, tail: bool, proj: bool, pre: bool, region: dict, le
     outs = (phase_outs(-1, 7) if pre else []) + phase_outs(0, 1) + phase_outs(1, 2) + phase_outs(2, 3)
     if not lead:  # the shared gate's output, the experts' gate|up and the summed down (the shared expert's too)
         outs += [(region["GU"] + fl.gu_offset(kc, n, 10), 0)]
-        outs += [(region["GU"] + fl.gu_offset(kc, n, e), 4 if e == fl.N_SEL - 1 else 0) for e in range(fl.N_SEL)]
+        # The first slab has 1024 values, spanning 6 full experts and 64
+        # values of the seventh. Phase 3 is free after the router ID GO.
+        outs += [(region["GU"] + fl.gu_offset(kc, n, e), 4 if e == fl.N_SEL - 1 else 3 if early_gu and e == 6 else 0)
+                 for e in range(fl.N_SEL)]
         x4 = 4 * fl.SIZES["X4_STRIDE"]
         outs += [(region["X4"] + 2 * j * 128, x4), (region["X4"] + (2 * j + 1) * 128, x4 | 5)]
     if tail:
         outs += phase_outs(5, 1) + phase_outs(6, 2)
     if proj:  # the projection's tiles go to today's tensor, a page each; the last one raises counter 5
         pages = [n_ for q, _, offs, _ in plan[j] if q == 7 for _, n_ in offs]
-        outs += [(n_, 0x80000000 | (6 if i == len(pages) - 1 else 0)) for i, n_ in enumerate(pages)]
+        if proj == 2:
+            from models.demos.blackhole.qwen38_flash_next.persistent import qstep
+            for i, n_ in enumerate(pages):
+                first_off, second = qstep.row_places(n_, 0, 0)
+                if 4 <= n_ < 8:
+                    first_off = qstep.QH["XIN"] + (n_ - 4) * 128
+                    second = qstep.QH["XIN"] + 512 + (5 - n_) * 128 if n_ < 6 else 0
+                assert not second & 15
+                outs.append((first_off, 0x40000000 | second | (6 if i == len(pages) - 1 else 0)))
+        else:
+            outs += [(n_, 0x80000000 | (6 if i == len(pages) - 1 else 0)) for i, n_ in enumerate(pages)]
     return units, first, outs
 
 
@@ -347,12 +367,18 @@ def act_start_missing(writes, geo, act: int) -> list:
 
 
 class OneShot:
-    def __init__(self, mesh, layers: list[int], opts: dict | None = None, tail=(), proj=(), out=(), defer: bool = False):
+    def __init__(self, mesh, layers: list[int], opts: dict | None = None, tail=(), proj=(), out=(), defer: bool = False,
+                 hub_reserve: int = 0, hub_spare: int = 0):
         """``tail``: the layers whose launch also runs the next layer's attention GR read (it needs that layer's weights).
         ``proj`` (a subset of ``tail``): the layers whose launch also runs the next layer's fused GDN projection.
         ``out``: the GDN layers whose launch starts with their own output projection, on today's gated tensor.
         ``defer``: allocate the L1 tensors only; ``load()`` puts the weights on the mesh later (the whole model checks that
-        today's programs still fit beside this harness's L1 before spending ten minutes on the weights)."""
+        today's programs still fit beside this harness's L1 before spending ten minutes on the weights).
+        ``hub_reserve``: bytes of L1 held above the hub's region while it is allocated, freed right after.  L1 tensors are
+        allocated in lockstep, top-down, in the highest free block that fits, so the launches' smaller L1 tensors allocated later
+        fill the reserve and the hub's region is the lowest of them (serving/prefill.py frees it alone around a prefill chunk).
+        ``hub_spare``: bytes allocated before the reserve, so above every launch tensor, and kept as ``spare_t`` for the caller to
+        free once the launches' L1 is all allocated: a hole bounded on both sides, where later small L1 allocations land first."""
 
         self.mesh = mesh
         self.opts = {"f_depth": 1, "w_depth": 3, "f_depth_w": 1, "fidelity": "HiFi4", "fixed": "bf16", "w_fidelity": "HiFi4", **(opts or {})}
@@ -371,7 +397,11 @@ class OneShot:
         self.load_s = 0.0
         if not defer:
             self.load()
+        self.spare_t = fl.sharded_l1(mesh, [self.geo.ctrl], hub_spare) if hub_spare else None
+        reserve = fl.sharded_l1(mesh, [self.geo.ctrl], hub_reserve) if hub_reserve else None
         self.hub_t = fl.sharded_l1(mesh, [self.geo.ctrl], HUB_BYTES)
+        if reserve is not None:
+            ttnn.deallocate(reserve)
         self.act_t = fl.sharded_l1(mesh, self.geo.streamers, fl.ACT_BYTES)
         self.sems = [ttnn.create_global_semaphore(mesh, bench.crs([self.geo.ctrl]), 0) for _ in range(2)]
         self.hub, self.act = self.hub_t.buffer_address(), self.act_t.buffer_address()
@@ -387,17 +417,25 @@ class OneShot:
         # True: a one-step launch with a tail step leaves the residual's DRAM copy alone (the hub's argument 0); the next launch
         # reads the hubs' L1 copy, and only the host (observing), the PLE after layer 0 and the mixer after layer 47 read DRAM
         self.skip_rout = False  # uniform_caps(): streamer j -> (compute, writer) runtime args, the longest of the GDN kinds
+        # True: the hub multicasts to one rectangle, the bounding rectangle of geo.rects' column runs (hub_rects, bench.one_rect:
+        # the same cores, as the columns between the runs hold no Tensix core).  The hub reads the rectangles' count and the
+        # arguments after them at run time, so only its runtime arguments change and every binary stays the same.
+        self.one_rect = False
         if not bench.MOCK:
-            ones = np.zeros((4, 16, 16), np.float32)
-            ones[:, 0] = 1.0
-            mask = np.zeros(1024, np.float32)
-            mask[:640] = 1.0
-            bf = lambda v: torch.from_numpy(np.ascontiguousarray(v)).bfloat16().view(torch.int16).numpy().tobytes()
-            for d in self.geo.device_ids:
-                self.poke(d, HUB["ONES_OFF"], bf(ones))
-                self.poke(d, HUB["MASK_OFF"], mask.tobytes())
+            self.init_hub_constants()
             for d, noc, address, data in act_start(self.geo, self.act):  # the activation row's ids and GO slots, every core
                 ttnn.cluster.write_to_core(d, *noc, address, data)
+
+    def init_hub_constants(self):
+        """Initialize CTRL after its zero-filled L1 buffer is allocated or recreated."""
+        ones = np.zeros((4, 16, 16), np.float32)
+        ones[:, 0] = 1.0
+        mask = np.zeros(1024, np.float32)
+        mask[:640] = 1.0
+        bf = lambda v: torch.from_numpy(np.ascontiguousarray(v)).bfloat16().view(torch.int16).numpy().tobytes()
+        for d in self.geo.device_ids:
+            self.poke(d, HUB["ONES_OFF"], bf(ones))
+            self.poke(d, HUB["MASK_OFF"], mask.tobytes())
 
     def set_helpers(self, cores):
         """Before ``load``: ``cores`` (idle in every launch: no streamer, hub or head core) become helper cores.  A helper runs
@@ -418,23 +456,57 @@ class OneShot:
         mesh = self.mesh
         layers, tail, proj = self._load
         t0 = time.time()
-        for layer in layers:
+        # A debugging aid, never for serving: PERSIST_DEBUG_EXPERT_LAYERS=N converts only the first N layers' experts (the
+        # load's eleven seconds a layer) and hands every later layer one of those tensors, so a start reaches the warm passes in
+        # about a minute with every allocation and program as served; the answers are wrong.
+        share = int(os.environ.get("PERSIST_DEBUG_EXPERT_LAYERS", "0") or 0)
+        loaded = []
+        from models.demos.blackhole.qwen38_flash_next.persistent import weight_cache as wc
+
+        # PERSIST_WEIGHT_CACHE=DIR (weight_cache.py): the experts and the BF8 fixed banks come from DIR when converted once
+        # before; unset, weight_cache.experts and weight_cache.Fixed are this loop's own conversions and uploads, in this order
+        for i, layer in enumerate(layers):
             has_tail = layer in tail
-            kind = (has_tail, layer in proj, layer in self.out_layers)
+            kind = (has_tail, 2 if layer in getattr(self, "front_layers", ()) else layer in proj, layer in self.out_layers)
             if kind not in self.plans:
                 self.plans[kind] = launch_plan(*kind, helpers=len(self.helpers))
             w = LaunchWeights(layer, *kind)
-            fixed, self.infos[kind], T = fl.fixed_banks(w, self.plans[kind], core_banks(len(self.helpers)))
+            if not share and i + 1 < len(layers):  # the next layer's expert entry into the page cache while this one loads
+                nxt = wc.expert_entry(layers[i + 1], LaunchWeights)
+                if nxt is not None:
+                    wc.prefetch(nxt)
+            fixed = wc.Fixed(mesh, w, self.plans[kind], core_banks(len(self.helpers)), self.f_dtype, layer=layer, kind=kind, helpers=len(self.helpers))
+            self.infos[kind], T = fixed.info, fixed.T
             gam = np.stack([np.concatenate([fl.slab(g) for g in w.gamma(c)], 1) for c in range(fl.RING)])[:, None]
-            experts = torch.zeros((fl.RING, 1, 32, fl.S * fl.SHARE * 32), dtype=torch.bfloat16) if bench.MOCK else fl.expert_banks(w)
+            if share and len(loaded) >= share:
+                banks = loaded[len(self.t) % share]
+            else:
+                banks = wc.experts(mesh, w, layer)
+                loaded.append(banks)
             self.t[layer] = {
-                "f": fl.per_chip(mesh, torch.from_numpy(fixed), self.f_dtype, fl.bank_config(T)),
+                "f": fixed.upload(mesh),
                 "gamma": fl.per_chip(mesh, torch.from_numpy(gam.copy()), ttnn.float32, ttnn.DRAM_MEMORY_CONFIG),
-                "w": fl.per_chip(mesh, experts, ttnn.bfloat4_b, fl.bank_config(fl.R * fl.SHARE * (1 if bench.MOCK else fl.EXPERTS))),
+                "w": banks,
                 "tail": has_tail, "kind": kind}
-            del experts
             print(f"one-shot weights, layer {layer}: on the mesh at {time.time() - t0:.0f} s", flush=True)
         self.load_s = time.time() - t0
+        if wc.directory() is not None:
+            print(wc.summary(), flush=True)
+
+    def load_extra(self, layer: int, kind=(False, False, False)):
+        """One more layer's weights after ``load`` (the MTP layer, ``layer.MTP_LAYER``): its strip in the plan of ``kind`` (a QSA layer
+        without a tail, layer 47's, by default), its gamma pages and its experts, as ``load`` puts a layer's."""
+
+        from models.demos.blackhole.qwen38_flash_next.persistent import weight_cache as wc
+
+        if kind not in self.plans:
+            raise RuntimeError(f"no launch plan of kind {kind} (the layers' load makes it)")
+        w = LaunchWeights(layer, *kind)
+        fixed = wc.Fixed(self.mesh, w, self.plans[kind], core_banks(len(self.helpers)), self.f_dtype, layer=layer, kind=kind, helpers=len(self.helpers))
+        gam = np.stack([np.concatenate([fl.slab(g) for g in w.gamma(c)], 1) for c in range(fl.RING)])[:, None]
+        self.t[layer] = {"f": fixed.upload(self.mesh),
+                         "gamma": fl.per_chip(self.mesh, torch.from_numpy(gam.copy()), ttnn.float32, ttnn.DRAM_MEMORY_CONFIG),
+                         "w": wc.experts(self.mesh, w, layer), "tail": kind[0], "kind": kind}
 
     def load_lead(self, layers):
         """The lead launches' weights (persistent/lead.py), after ``load``: each layer's attention pair and fused GDN projection
@@ -457,8 +529,14 @@ class OneShot:
             print(f"one-shot lead weights, layer {layer}: on the mesh at {time.time() - t0:.0f} s", flush=True)
 
     # ---- the program
+    def hub_rects(self) -> list:
+        """The hub's multicast rectangles (NoC-0 corners, cores, loopback flag): ``geo.rects``, one a run of columns, or with
+        ``one_rect`` their bounding rectangle alone."""
+
+        return [bench.one_rect(self.geo.rects)] if self.one_rect else list(self.geo.rects)
+
     def pieces(self, layer: int, attn, inj, rin, rout, *, ids=None, force_ring: bool = False, input_sem: int | None = None, input_count: int = 1,
-               then=(), attn_in_l1: bool = False, uniform: bool = False, lead: bool = False):
+               then=(), attn_in_l1: bool = False, uniform: bool = False, lead: bool = False, early_gu: bool = False):
         """The route launch's parts, before the fabric connections and the program: what ``program`` assembles into the route
         launch, and the fused attention_route launch (b1/fused_ops/attention_route) assembles with a QSA layer's attention.
 
@@ -504,6 +582,10 @@ class OneShot:
         if uniform not in (False, True, "all"):
             raise ValueError(f"uniform is False, True (the GDN kinds) or 'all' (every kind), got {uniform!r}")
         every = uniform == "all"
+        # Multi-row launches share this builder but have their own expert
+        # union and counters. Only the single-row layer union opts in.
+        if early_gu and not every:
+            raise ValueError("early gate/up needs the single-row layer union")
         if self.helpers and not every:
             raise RuntimeError("helper cores run in layer_route's layout only (uniform='all'): their kernel takes the lead bit and the holds from runtime words")
         if uniform and (later or (not pre and not every) or self.proj is None):
@@ -566,7 +648,8 @@ class OneShot:
                 # attention has DRAM to itself as it has from the streamers
                 words = [0, 0] if lead else [0, 1 if pre else 2] if helper else [5 + int(pre), int(bool(pre))]
                 reader_rt.append((c, [steps, banks[j], steps, total, self.act + fl.ACT["ACT_IDS"], *addrs, *(words if every else [])]))
-                units, first, outs = core_lists(plan, j, tail, proj, pre, region, lead=lead)
+                units, first, outs = core_lists(plan, j, tail, proj, pre, region, lead=lead,
+                                                early_gu=early_gu)
                 # (not ``counts``: that name is the hub's DONE counts, read below for every rank's hub args)
                 unit_counts = uniform_counts(units, tail, proj) if uniform else [len(u) for u in units]
                 compute = [steps, self.act, a["ACT_H"] + 20 * kc, *unit_counts, *([len(first)] if pre or every else []), *([int(bool(pre)) | (2 if lead or helper else 0)] if every else []),
@@ -583,20 +666,21 @@ class OneShot:
             hub_compute = fp.compute_kernel(f"{fl.KDIR}/fl_hub_compute.cpp", hub, [], [(ttnn.CoreCoord(*geo.ctrl), [steps, self.hub, rank, int(tail)])], defines,
                                             fidelity=ttnn.MathFidelity.HiFi4, fp32_dest=True, dst_full_sync=True,
                                             unpack_to_dest_fp32=[fl.HUB_CBS[k][0] for k in fl.UNPACK_TO_DEST])
+            hub_rects = self.hub_rects()
             rects = []
-            for x0, y0, x1, y1, dests, loop in geo.rects:
+            for x0, y0, x1, y1, dests, loop in hub_rects:
                 rects += [*fp.multicast_corners(x0, y0, x1, y1, noc=fp.WRITER_NOC), dests, loop]
             def oneshot_args(t_, attn_, inj_, rin_, rout_):  # a step's block of the hub's ONESHOT args
                 return [t_["gamma"].buffer_address(), attn_.buffer_address(), 0 if inj_ is None else inj_.buffer_address(), 0 if rin_ is None else rin_.buffer_address(),
                         0 if rout_ is None else rout_.buffer_address(), *([self.block.buffer_address()] if tail else []), *([1, raising(7)] if proj else []), *([raising(-1)] if pre else [])]
 
-            rt = [steps, rank, self.hub, self.act, *[int(ttnn.get_global_semaphore_address(s)) for s in self.sems], 0, *counts, len(geo.rects), *rects,
+            rt = [steps, rank, self.hub, self.act, *[int(ttnn.get_global_semaphore_address(s)) for s in self.sems], 0, *counts, len(hub_rects), *rects,
                   *oneshot_args(t, attn, inj, rin, None if self.rout_skipped(layer, steps) else rout), *[v for t2, (_, a2) in zip(later, then) for v in oneshot_args(t2, a2, None, None, self.residual)]]
             if attn_in_l1:
-                assert rt[12] == len(geo.rects), "fl_hub_dm.cpp reads the rectangles' count at arg 12"
+                assert rt[12] == len(hub_rects), "fl_hub_dm.cpp reads the rectangles' count at arg 12"
                 if not pre or later:
                     raise ValueError("only a one-step GDN launch's gated tensor can be written into the hub's slot")
-                rt[13 + 6 * len(geo.rects) + 1] = 0  # fl_hub_dm.cpp xa + 1: the gated tensor's address; 0, already in the slot
+                rt[13 + 6 * len(hub_rects) + 1] = 0  # fl_hub_dm.cpp xa + 1: the gated tensor's address; 0, already in the slot
             ranks.append(types.SimpleNamespace(coordinate=coordinate, node=node, reader=reader_rt, compute=compute_rt, writer=writer_rt, hub_compute=hub_compute, hub_rt=rt))
         return types.SimpleNamespace(
             ranks=ranks, lines=lines, st=st, hub=hub, hub_core=ttnn.CoreCoord(*geo.ctrl), hub_noc=tuple(geo.ctrl_noc), sems=sems, hub_cbs=hub_cbs,
@@ -900,11 +984,16 @@ def dump_hubs(one, path):
     np.savez(path, **out)
 
 
+# tests/tp_harness.py DEVICE_PARAMS' l1_small_size: the chips' L1 tensors start that much lower than with none
+L1_SMALL = 24576
+
+
 def open_mesh():
-    """Today's device parameters (tests/tp_harness.py); the mock opens the persistent harness's."""
+    """Today's device parameters (tests/tp_harness.py); the mock opens the persistent harness's, with the chips' L1_SMALL region
+    (``L1_SMALL``), so that every L1 address and every L1 margin a mock run reports is the chips'."""
 
     if bench.MOCK:
-        return bench.open_mesh()
+        return bench.open_mesh(l1_small_size=L1_SMALL)
     from models.demos.blackhole.qwen38_flash_next.tests.tp_harness import DEVICE_PARAMS
     from models.demos.blackhole.qwen38_flash_next.ttnn.contracts import MESH_SHAPE
 

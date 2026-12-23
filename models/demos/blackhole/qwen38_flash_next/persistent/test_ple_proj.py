@@ -75,3 +75,40 @@ def test_ple_row_keeps_persistent_outputs():
     src = (HERE / "ple_row.py").read_text()
     assert "PROJECT = None" in src and "key_flat, value = PROJECT(module, full_embedding)" in src
     assert "if not persistent:\n        pm._deallocate(key_flat)" in src and "if not persistent:\n        ttnn.deallocate(value)" in src
+
+
+@pytest.mark.parametrize("count", [1, 2])
+def test_ple_norm_tile_order(monkeypatch, count):
+    """Exercise the actual program builders without a mesh, including the ordinary convolution norm."""
+    from types import SimpleNamespace
+    from models.demos.blackhole.qwen38_flash_next.ttnn.fused import ple
+
+    fp = ple.fp
+    readers, writers = [], []
+
+    def tensor(addr, width, dtype=ple.BF16):
+        return SimpleNamespace(shape=(1, 1, ple.BRANCHES, width), dtype=dtype, layout=ple.ttnn.TILE_LAYOUT,
+                               device=lambda: None, buffer_address=lambda: addr)
+
+    monkeypatch.setattr(fp, "allocate", lambda shape, *args: tensor(100, shape[-1]))
+    for name in ("cb_descriptor", "program_descriptor", "program_meta", "compute_kernel"):
+        monkeypatch.setattr(fp, name, lambda *args, **kw: None)
+    monkeypatch.setattr(fp, "run_program", lambda io, *args, **kw: io[-1])
+    monkeypatch.setattr(fp, "accessor_args", lambda t: [])
+    monkeypatch.setattr(fp, "reader_kernel", lambda *args: readers.append(args[3]))
+    monkeypatch.setattr(fp, "writer_kernel", lambda *args: writers.append(args[3]))
+
+    k, q = tensor(1, 640), tensor(2, 640) if count == 2 else None
+    wk, wq = tensor(3, 640, ple.FP32), tensor(4, 640, ple.FP32) if count == 2 else None
+    assert ple.stats(k, query=q).shape[-1] == 32 * count
+    stats = tensor(5, 128 * count)
+    out = ple.normalize(k, stats, wk, query=q, query_weight=wq)
+    assert out.shape[-1] == 640 * count
+    assert [len(r) for r in readers] == [count, count]
+    for i in range(count):
+        assert readers[0][i][1][0] == 1 + i
+        assert writers[0][i][1] == [100, 1, i, 1, 1]
+        args = readers[1][i][1]
+        assert args[:7] == [5, 1, 4, i, count, 0, 4]
+        assert (args[7], args[14]) == (1 + i, 3 + i)
+        assert writers[1][i][1] == [100, 20, i, count, 4]

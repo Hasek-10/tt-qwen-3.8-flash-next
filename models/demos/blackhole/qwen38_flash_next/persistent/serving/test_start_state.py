@@ -1,4 +1,4 @@
-"""The start write of the activation row's ids and GO slots (oneshot.act_start), on the mock's geometry."""
+"""P_1's start write of the activation row's ids and GO slots (oneshot.act_start), on the mock's geometry."""
 
 from __future__ import annotations
 

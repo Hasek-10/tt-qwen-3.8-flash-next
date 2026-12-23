@@ -33,6 +33,7 @@ LAN (the QuietBox, the p150 line) or ``--allow-lan`` is given.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import collections
 import functools
 import hashlib
@@ -243,11 +244,17 @@ def effective_device_sampler(args: Any) -> bool:
     """The server's sampler: the on-device sampler is the ``--sampling`` default on a one-stream server; an ``--mtp``
     server samples on the host (its TAIL resolves the greedy token for the MTP row and the pass loop's point-mass
     decision is the host's: ``ttnn/speculative_sampling.py``), so ``--device-sampler`` with ``--mtp`` is refused and
-    ``--host-sampler`` is its default.  Without ``--sampling`` there is no sampler at all."""
+    ``--host-sampler`` is its default.  Persistent decode also samples on the host. Without ``--sampling`` there is no sampler at all."""
 
     requested = args.device_sampler  # None: the default; True / False: --device-sampler / --host-sampler
     if requested and not args.sampling:
         raise SystemExit("--device-sampler needs --sampling (the sampler reads the candidate row)")
+    if getattr(args, "persistent_decode", False):
+        # The fused sampler keeps 7,760 uint32 history words in L1. On QB2 that
+        # takes the decode workspace below the end of the embedding buffers.
+        if requested:
+            raise SystemExit("--persistent-decode uses the host sampler and cannot fit --device-sampler in L1")
+        return False
     if requested and args.mtp is not None:
         raise SystemExit(
             "--device-sampler is not served with --mtp: the MTP chain samples on the host (its tail resolves the greedy "
@@ -660,6 +667,25 @@ def _vision_health(residency: Any) -> dict[str, Any]:
     }
 
 
+def _health_overlay(server: Any, session: Any) -> tuple[int, dict[str, Any]]:
+    """What the persistent decode's mode changes in ``/health``: (the HTTP status, the fields laid over the document).
+    Without the mode: ``(200, {})``, the document as it always was.  In the mode a device failure is said as it is: once
+    ``fatal`` is set or the session is poisoned the process is ending and cannot serve, so the probe answers 503
+    ``unhealthy`` with the reason instead of ``ready`` until the process is gone."""
+
+    persistent = getattr(server, "persistent", None)
+    if persistent is None:
+        return 200, {}
+    overlay: dict[str, Any] = {"persistent_decode": persistent.health()}
+    fatal = getattr(server, "fatal", None)
+    if fatal is None and not getattr(session, "poisoned", False):
+        return 200, overlay
+    reason = (
+        f"{type(fatal).__name__}: {fatal}" if fatal is not None else "the session is poisoned by an earlier device failure"
+    )
+    return 503, {**overlay, "status": "unhealthy", "reason": reason}
+
+
 class Qwen38ChatHTTPServer(http.server.ThreadingHTTPServer):
     """Threaded accept, parse and validate; one device at a time through a bounded FIFO turnstile.
 
@@ -703,6 +729,12 @@ class Qwen38ChatHTTPServer(http.server.ThreadingHTTPServer):
             raise
         self.session = session
         self.vision = None  # the tower's residency (ttnn.vision_residency), attached after the chain's warm hook
+        self.vision_off_reason: str | None = None  # why this process has no tower at all (the persistent decode), if so
+        # --persistent-decode: the mode object (persistent/serving/server_mode.py), attached with the session; None is
+        # the served default, whose /health and exit path are untouched.  ``hang_answer`` is the request in flight's way
+        # to answer its client from the watchdog's thread: the device thread of a hung request never returns to do it.
+        self.persistent: Any = None
+        self.hang_answer: Callable[[str], None] | None = None
         self.ledger = ledger
         self.queue_limit = queue_limit
         self.request_deadline_seconds = request_deadline_seconds
@@ -736,7 +768,7 @@ class Qwen38ChatHTTPServer(http.server.ThreadingHTTPServer):
         server serves images like the single stream (the tower runs inside the lane admission)."""
 
         if self.vision is None:
-            return "the vision tower is not resident in this process"
+            return getattr(self, "vision_off_reason", None) or "the vision tower is not resident in this process"
         for image in images:
             grid = image.grid
             reason = self.vision.refusal_reason(grid.t * grid.h * grid.w)
@@ -759,9 +791,13 @@ class Qwen38ChatHTTPServer(http.server.ThreadingHTTPServer):
             patches = vision_inputs.pixel_patches(image)
             grid_thw = torch.tensor([list(image.grid.as_tuple())], dtype=torch.long)
             image_started = time.perf_counter()
-            output = self.vision.run_image_in_bucket(patches, grid_thw)
-            features = self.vision.tower.features_to_torch(output).to(torch.bfloat16)
-            ttnn.deallocate(output.features)
+            mode = getattr(self, "persistent", None)
+            with mode.vision_workspace() if mode is not None else contextlib.nullcontext():
+                output = self.vision.run_image_in_bucket(patches, grid_thw)
+                try:
+                    features = self.vision.tower.features_to_torch(output).to(torch.bfloat16)
+                finally:
+                    ttnn.deallocate(output.features)
             rows.append(features)
             per_image.append(
                 {
@@ -1032,8 +1068,9 @@ class Qwen38ChatHandler(http.server.BaseHTTPRequestHandler):
                     param="model",
                 )
         elif path == "/health":
+            health_status, health_overlay = _health_overlay(self.server, session)
             self._send_json(
-                200,
+                health_status,
                 {
                     "status": "stopping" if self.server.stopping else "ready",
                     "model": MODEL_ID,
@@ -1102,6 +1139,7 @@ class Qwen38ChatHandler(http.server.BaseHTTPRequestHandler):
                     "host_vmrss_kib": _vmrss_kib(),
                     "program_cache_entries": getattr(session.chain, "program_cache_entries", None),
                     "dram_after_captures": self.server.dram_after_captures,
+                    **health_overlay,  # --persistent-decode: what is installed, the watchdog, and a failure said as one
                 },
             )
         else:
@@ -1385,6 +1423,16 @@ class Qwen38ChatHandler(http.server.BaseHTTPRequestHandler):
 
         failure: BaseException | None = None
         vision_record: dict[str, Any] | None = None
+        hang_answered = threading.Event()
+        if getattr(self.server, "persistent", None) is not None:
+            # A hung device call never returns to this thread: the step watchdog answers the client for it, then closes
+            # the wire so that nothing more is written should the call come back after all.
+            def hang_answer(reason: str) -> None:
+                hang_answered.set()
+                self._answer_error(wire, 500, reason, "server_error", code="device_hang")
+                wire.error = wire.error or OSError(reason)
+
+            self.server.hang_answer = hang_answer
         try:
             vision_inputs_kw: dict[str, Any] = {}
             if request.get("images"):
@@ -1419,8 +1467,11 @@ class Qwen38ChatHandler(http.server.BaseHTTPRequestHandler):
             if session.poisoned:
                 self.server.fatal = error
         finally:
+            self.server.hang_answer = None
             self.server.progress = None
             self.server.release_device()
+        if hang_answered.is_set():
+            return  # the watchdog answered this request with the hang; the process is ending
         if failure is not None:
             self._answer_error(wire, 500, f"{type(failure).__name__}: {failure}", "server_error")
             return
@@ -2685,7 +2736,7 @@ def _parser() -> argparse.ArgumentParser:
         dest="device_sampler",
         action="store_true",
         default=None,
-        help="the default with --sampling: the on-device sampler after the candidate row (TAIL writes the sampled "
+        help="the default with --sampling outside MTP and persistent decode: the on-device sampler after the candidate row (TAIL writes the sampled "
         "token; a sampled request the device policy admits runs the greedy loop plus one draw write per step)",
     )
     parser.add_argument(
@@ -2770,6 +2821,13 @@ def _parser() -> argparse.ArgumentParser:
         "52 KB per prompt token at a 256k context; the least recently used states go first; docs/SERVER.md)",
     )
     parser.add_argument(
+        "--persistent-decode",
+        action="store_true",
+        help="decode through the persistent launches (persistent/README.md, persistent/SERVING.md): the model is built "
+        "without the resident expert pairs (the builder's streamed residency), the launches of persistent/serving/install.py "
+        "are installed before the warm pass and the eight decode traces record them; a test build, not the served default",
+    )
+    parser.add_argument(
         "--snapshot-cache-reserve-gb",
         type=float,
         default=0.0,
@@ -2811,6 +2869,28 @@ def slab_rows_argument(text: str) -> int:
 
 def main() -> int:
     args = _parser().parse_args()
+    # --persistent-decode: the mode object the chain opens with (persistent/serving/server_mode.py).  Imported only in
+    # the mode, so the served default's imports are what they were.  The mode's limits come first: what it cannot serve
+    # is refused here by name, and what is only a default (the chunked prefill, vision) is turned off before any check
+    # below reads the flags.
+    persistent_mode = None
+    if args.persistent_decode:
+        from models.demos.blackhole.qwen38_flash_next.persistent.serving import server_mode as persistent_server_mode
+
+        try:
+            args.persistent_vision = os.environ.get("QWEN38_PERSISTENT_VISION", "0") == "1"
+            persistent_limits = persistent_server_mode.apply_mode_limits(args)
+        except persistent_server_mode.ModeLimitError as error:
+            raise SystemExit(str(error)) from error
+        for line in persistent_limits:
+            _log("persistent_decode_limit", message=line)
+        persistent_mode = persistent_server_mode.PersistentDecodeMode(
+            preset=os.environ.get("QWEN38_PERSISTENT_PRESET", "best"),
+            vision=args.persistent_vision,
+            log=lambda message: _log("persistent_decode", message=message),
+            probe=os.environ.get("QWEN38_PERSISTENT_PROBE", "1") != "0",
+            chunked=args.prefill_mode == "chunked",
+        )
     if args.prefill_tail_slabs and (
         args.mtp is not None or not tail_slab_rows_admitted(args.prefill_tail_slabs, slab_rows=args.prefill_slab)
     ):
@@ -2987,6 +3067,8 @@ def main() -> int:
         _log("mtp_admission_table_fallback", **mtp_admission_table)
     summary = {
         "mode": "chat_server_single_trace_chain" if lanes_switch is None else "chat_server_mtp_lanes",
+        # --persistent-decode: the preset and the position source asked for; what was installed once the chain is open
+        "persistent_decode": None if persistent_mode is None else persistent_mode.summary(),
         "model": MODEL_ID,
         "hardware_profile": hardware_profile.host,
         "hardware_partition": hardware_profile.partition,
@@ -3081,8 +3163,11 @@ def main() -> int:
         "system_fingerprint": f"{runtime['head'][:12]}-{runtime['extension_sha256'][:12]}"
         + (f"-mtp{args.mtp}-sampled" if mtp_sampled else "")
         + ("-device-accept" if mtp_sampled and device_accept_switch() else "")
-        + ("" if lanes_switch is None else f"-lanes{lanes_switch['lanes']}"),
+        + ("" if lanes_switch is None else f"-lanes{lanes_switch['lanes']}")
+        + ("" if persistent_mode is None else f"-persistent-{persistent_mode.preset}"),
     }
+    if persistent_mode is not None:
+        summary["mode"] = "chat_server_persistent_decode"  # the single-trace chain with the persistent launches in its traces
     if args.validate_only:
         print(json.dumps({"status": "pass", "mesh_open_requested": False, **summary}, sort_keys=True))
         return 0
@@ -3155,6 +3240,10 @@ def main() -> int:
             raise SystemExit(f"--host {args.host} --port {args.port}: cannot bind: {error}") from error
     fabric_enabled = False
     uncertain = False
+    # --persistent-decode: the step watchdog's decision once it saw a hang (persistent/serving/lifecycle.py decide), and
+    # whether the mesh close it bounded then did not return
+    persistent_hang: dict[str, Any] = {}
+    mesh_close_wedged = False
     cleanup_errors: list[str] = []
     try:
         mesh, report["topology"] = open_partition_b_mesh(
@@ -3254,7 +3343,10 @@ def main() -> int:
                 lambda: hardware_profiles.symmetric_mesh_dram_memory(mesh, hardware_profile.route),
                 reserved_bytes_per_bank=reserved,
             )
-            residency.vision_warm_hook(opened_chain)
+            with persistent_mode.vision_workspace() if persistent_mode is not None else contextlib.nullcontext():
+                residency.vision_warm_hook(opened_chain)
+            if persistent_mode is not None and not residency.tower_resident:
+                raise RuntimeError(f"persistent vision admission failed: {residency.shortfall}")
             vision_state["residency"] = residency
             summary["vision"] = residency.vision_summary()
             _log(
@@ -3268,7 +3360,13 @@ def main() -> int:
                 prewarm_seconds=[round(row["ready_seconds_measured"], 2) for row in summary["vision"]["prewarm"]],
             )
 
-        warm_hook = compose_warm_hooks(warm_hook, vision_warm_hook)
+        if persistent_mode is None or persistent_mode.vision:
+            warm_hook = compose_warm_hooks(warm_hook, vision_warm_hook)
+        else:
+            # Persistent vision is opt-in. Explain the launch configuration on an image refusal.
+            summary["vision"] = {"resident": False, "shortfall": persistent_server_mode.VISION_OFF}
+            if server is not None:
+                server.vision_off_reason = persistent_server_mode.VISION_OFF
 
         chain = construct_chain(
             prepared,
@@ -3288,9 +3386,14 @@ def main() -> int:
             mtp_alternates=mtp_drafts_admitted[1:],
             mtp_ple_early=mtp_ple_early,
             warm_hook=warm_hook,
+            install_hook=None if persistent_mode is None else persistent_mode.install_hook,
+            persistent=persistent_mode,
             tail_slab_rows=args.prefill_tail_slabs,
         )
         marker("chat-chain-opened")
+        if persistent_mode is not None:
+            summary["persistent_decode"] = report["persistent_decode"] = persistent_mode.summary()
+            _log("persistent_decode_installed", **summary["persistent_decode"])
         if chain.allocated_context != resident_context.allocated_context:
             raise Qwen38ChatChainError(
                 f"chain allocated context {chain.allocated_context} vs requested {resident_context.allocated_context}"
@@ -3528,6 +3631,41 @@ def main() -> int:
         elif link is None:
             server.session = session
             server.dram_after_captures = report["chain"]["dram_after_captures"]
+            if persistent_mode is not None:
+                # The step watchdog (persistent/serving/lifecycle.py) around the chain's device calls, from here on: a
+                # launch that never finishes is seen within seconds, where the stall watchdog needs --stall-seconds.
+                def on_hang(decision) -> None:
+                    # On the watchdog's thread.  The policy's order: the evidence, the client's answer, then ``fatal``,
+                    # which ends serve_forever at its next poll and makes /health answer 503 with the reason until then.
+                    persistent_hang["decision"] = decision
+                    report["hang"] = {
+                        "reason": decision.reason,
+                        "utc": utc_now(),
+                        "committed_tokens": len(session.committed),
+                        "current_request": server.current_request(),
+                        "watchdog": persistent_mode.watch.status(),
+                        "bounded_close_seconds": decision.bounded_close_seconds,
+                        "board_reset": decision.board_reset,
+                    }
+                    _log("device_hang", **report["hang"])
+                    answer = server.hang_answer
+                    if answer is not None:
+                        try:
+                            answer(decision.reason)
+                        except BaseException as error:  # noqa: BLE001  the answer cannot cost the exit
+                            _log("device_hang_answer_failed", error=f"{type(error).__name__}: {error}")
+                    if server.fatal is None:
+                        server.fatal = Qwen38ChatChainError(decision.reason)
+
+                server.persistent = persistent_mode
+                watchdog_status = persistent_mode.start_watchdog(
+                    chain,
+                    on_hang,
+                    stall_seconds=args.stall_seconds,
+                    where=lambda: f"{len(session.committed)} tokens committed",
+                )
+                summary["persistent_decode"] = report["persistent_decode"] = persistent_mode.health()
+                _log("persistent_decode_watchdog", **watchdog_status)
             if lanes_session is not None:
                 # The driver thread: the only device thread from here on (the handler threads submit and read tickets).
                 server.lanes_thread = threading.Thread(
@@ -3563,6 +3701,7 @@ def main() -> int:
                 "route": list(hardware_profile.route),
                 "route_derivation": route_derivation["route_derivation"],
                 "mode": summary["mode"],
+                "persistent_decode": summary["persistent_decode"],
                 "vision": summary["vision"],
                 "snapshot_cache": summary["snapshot_cache"],
                 "lanes": (
@@ -3759,13 +3898,32 @@ def main() -> int:
                     mesh.disable_and_clear_program_cache()
                 except BaseException as error:  # noqa: BLE001
                     cleanup_errors.append(f"program_cache_disable:{type(error).__name__}:{error}")
-            try:
+            hang_decision = persistent_hang.get("decision")
+            if hang_decision is not None and hang_decision.bounded_close_seconds is not None:
+                # After a hang the device may be wedged, and close_mesh_device may then never return (a launch that never
+                # finishes keeps its cores busy).  The close runs on a thread with the policy's bound; past it the process
+                # still writes its records and exits 1, so the supervisor's restart and its board reset are recorded ones.
                 marker("before-mesh-close")
-                ttnn.close_mesh_device(mesh)
-                report["mesh_closed"] = True
-            except BaseException as error:  # noqa: BLE001
-                cleanup_errors.append(f"mesh_close:{type(error).__name__}:{error}")
-        if fabric_enabled:
+                outcome, close_error = persistent_server_mode.lifecycle.bounded_call(
+                    lambda: ttnn.close_mesh_device(mesh), hang_decision.bounded_close_seconds, name="mesh-close"
+                )
+                if outcome == "timeout":
+                    mesh_close_wedged = True
+                    cleanup_errors.append(f"mesh_close:timeout after {hang_decision.bounded_close_seconds} s")
+                elif outcome == "error":
+                    cleanup_errors.append(f"mesh_close:{type(close_error).__name__}:{close_error}")
+                else:
+                    report["mesh_closed"] = True
+            else:
+                try:
+                    marker("before-mesh-close")
+                    ttnn.close_mesh_device(mesh)
+                    report["mesh_closed"] = True
+                except BaseException as error:  # noqa: BLE001
+                    cleanup_errors.append(f"mesh_close:{type(error).__name__}:{error}")
+        if persistent_mode is not None:
+            persistent_mode.stop_watchdog()
+        if fabric_enabled and not mesh_close_wedged:
             try:
                 ttnn.set_fabric_config(ttnn.FabricConfig.DISABLED)
                 report["fabric_disabled"] = True
@@ -3791,6 +3949,12 @@ def main() -> int:
         )
         write_result(evidence / "result.json", report)
         _log("stopped", status=report["status"], cleanup_errors=cleanup_errors)
+        if mesh_close_wedged:
+            # The close's thread is still inside the device call: the interpreter's teardown could block behind it.  The
+            # records are written; leave now.
+            sys.stdout.flush()
+            sys.stderr.flush()
+            os._exit(1)
     return 0 if report["status"] == "stopped" else 1
 
 

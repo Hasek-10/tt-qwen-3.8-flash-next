@@ -1213,6 +1213,44 @@ struct Kernel {
         cb_pop_front(CB_RS, 1);
         cb_pop_front(CB_ON, HT);
 
+    #if defined(GDN_ROW_OPS) && defined(GDN_REC_MERGED) && GDN_SPLIT == 2 && defined(GDN_NORMS_RNE) && defined(GDN_NORMS_HALF)
+        // Preserve the BF16 weighted norm boundary with the same in-DST
+        // half-step rounding used by the paired norms.
+        cb_wait_front(CB_NRM, NJ);
+        reconfig_data_format(CB_NRM, CB_W);
+        mul_bcast_rows_init(CB_NRM, CB_W);
+        tile_regs_acquire();
+        for (uint32_t k = 0; k < NJ; ++k) {
+            mul_tiles_bcast_rows(CB_NRM, CB_W, k, j0 + k, k);
+        }
+        for (uint32_t k = 0; k < NJ; ++k) {
+            gdn_rne_row(k);
+        }
+        // Two owned columns fit in DST alongside both FP32 sigmoid tiles.
+        // CB_SIG would store FP32 without rounding, so keep that result live.
+        reconfig_data_format_srca(CB_Z);
+        copy_init(CB_Z);
+        sigmoid_tile_init<false>();
+        for (uint32_t k = 0; k < NJ; ++k) {
+            copy_tile(CB_Z, j0 + k, NJ + k);
+            GDN_SIGMOID_Z(NJ + k);
+        }
+        mul_binary_tile_init();
+        for (uint32_t k = 0; k < NJ; ++k) {
+            GDN_GATE_MUL(k, NJ + k, k);
+        }
+        tile_regs_commit();
+        tile_regs_wait();
+        pack_reconfig_data_format(CB_OUTG);
+        cb_reserve_back(CB_OUTG, HT);
+        for (uint32_t k = 0; k < NJ; ++k) {
+            pack_tile<true>(k, CB_OUTG, j0 + k);
+        }
+        tile_regs_release();
+        cb_push_back(CB_OUTG, HT);
+        cb_pop_front(CB_Z, HT);
+        cb_pop_front(CB_NRM, NJ);
+    #else
         cb_wait_front(CB_NRM, NJ);
         reconfig_data_format(CB_NRM, CB_W);
         mul_bcast_rows_init(CB_NRM, CB_W);
@@ -1277,6 +1315,7 @@ struct Kernel {
         cb_push_back(CB_OUTG, HT);
         cb_pop_front(CB_NRMW, NJ);
         cb_pop_front(CB_SIG, NJ);
+    #endif
     #else
         cb_wait_front(CB_RS, 1);
         reconfig_data_format(CB_ON, CB_RS);
@@ -1410,6 +1449,14 @@ struct GdnHead {
             const uint32_t state_addr = args[arg++];
             const uint32_t newest_addr = args[arg++];
             const uint32_t items = args[arg++];
+            #ifdef PD_RELEASE_READS
+            if constexpr (get_named_compile_time_arg_val("reads_signal") != 0) {
+                if (!items) {
+                    noc_semaphore_inc(get_noc_addr(get_named_compile_time_arg_val("hub_x"), get_named_compile_time_arg_val("hub_y"),
+                        get_semaphore(get_named_compile_time_arg_val("reads_sem"))), 1);
+                }
+            }
+            #endif
             const uint32_t receivers = args[arg++];
             const uint32_t x0 = args[arg++];
             const uint32_t y0 = args[arg++];
@@ -1539,8 +1586,18 @@ struct GdnHead {
         #ifdef GDN_GATES_FIRST
                 // the gates' tiles first, on every core (a receiver too): read, edited and pushed before the conv's inputs land
                 noc_async_read_set_trid(TRID_GATES);
+        #if defined(GDN_GATE_ROWS) && defined(GDN_FAST_READS) && GDN_SPLIT > 1
+                // Only lane zero is decoded here. A and B broadcast one of twelve
+                // values from face 0. Decay spreads the first FP32 vector over DST.
+                static_assert(HEADS <= 16);
+                for (uint32_t t = 0; t < 2; ++t) {
+                    noc_async_read(p.get_noc_addr(ab_ids[t], 0), ab_l1 + t * BF16_TILE, 64);
+                    noc_async_read(dtna.get_noc_addr(dtna_ids[t], 0), dtna_l1 + t * FP32_TILE, 256);
+                }
+        #else
                 read_tiles_at(ab_l1, p, ab_ids, 2, BF16_TILE);
                 read_tiles_at(dtna_l1, dtna, dtna_ids, 2, FP32_TILE);
+        #endif
                 noc_async_read_set_trid(0);
         #endif
                 auto finish_item = [&]() {
@@ -1566,8 +1623,37 @@ struct GdnHead {
                     // the lane's own state now; the head's shared tiles arrive from the sender group by group
                     read_tiles_at(state_l1, state, state_ids, STATE_TILES, FP32_TILE);
         #endif
+        #ifdef PD_SHARE_CONV
+        #if GDN_SPLIT != 2 || !defined(GDN_STATE_LATE) || !defined(GDN_GATES_EARLY) || !defined(GDN_PACKED_TAPS)
+        #error PD_SHARE_CONV requires two packed partners with late state and early gates
+        #endif
+                    noc_async_read_set_trid(1);
+                    bool pushed = false;
+                    for (uint32_t t = 0; t < QKV_TILES; ++t) {
+                        if (!pushed && ncrisc_noc_read_with_transaction_id_flushed(noc_index, TRID_GATES)) {
+                            push_gates();
+                            pushed = true;
+                        }
+                        const uint64_t at = s1.get_noc_addr(ids[t], 0);
+                        const uint32_t offset = static_cast<uint32_t>(at) - s1_addr;
+                        const uint32_t dst = s_l1 + BF16_TILE + packed_offset(t);
+                        noc_async_read_one_packet_set_state(at, PACKED_ROWS_BYTES);
+                        noc_async_read_one_packet_with_state(s1_addr + offset, dst);
+                        noc_async_read_one_packet_with_state(s1_addr + offset + FACE_BYTES, dst + FACE_BYTES);
+                        noc_async_read_one_packet_with_state(s2_addr + offset, dst + BF16_TILE);
+                        noc_async_read_one_packet_with_state(s2_addr + offset + FACE_BYTES, dst + BF16_TILE + FACE_BYTES);
+                    }
+                    noc_async_read_set_trid(0);
+                    if (!pushed) {
+                        noc_async_read_barrier_with_trid(TRID_GATES);
+                        push_gates();
+                    }
+                    noc_async_read_barrier_with_trid(1);
+                    noc_async_write(s_l1 + BF16_TILE, get_noc_addr(sx, sy, s_l1 + BF16_TILE), 2 * BF16_TILE);
+                    noc_async_write_barrier();
+        #endif
                     noc_semaphore_inc(get_noc_addr(sx, sy, get_semaphore(SEM_READY)), 1);
-        #ifdef GDN_GATES_FIRST
+        #if defined(GDN_GATES_FIRST) && !defined(PD_SHARE_CONV)
                     noc_async_read_barrier_with_trid(TRID_GATES);
                     push_gates();
         #endif
@@ -1610,6 +1696,14 @@ struct GdnHead {
                     noc_semaphore_set(valid, 0);
                     cb_push_back(CB_W, HT);
                     noc_async_read_barrier();
+                    #ifdef PD_RELEASE_READS
+                    if constexpr (get_named_compile_time_arg_val("reads_signal") != 0) {
+                        if (item + 1 == items) {
+                            noc_semaphore_inc(get_noc_addr(get_named_compile_time_arg_val("hub_x"), get_named_compile_time_arg_val("hub_y"),
+                                get_semaphore(get_named_compile_time_arg_val("reads_sem"))), 1);
+                        }
+                    }
+                    #endif
                     finish_item();
                     continue;
                 }
@@ -1662,8 +1756,10 @@ struct GdnHead {
                         noc_async_read_one_packet_with_state(base + in_bank + FACE_BYTES, l1 + dst + FACE_BYTES);
                     };
                     rows(s0_addr, s_l1);
+        #ifndef PD_SHARE_CONV
                     rows(s1_addr, s_l1 + BF16_TILE);
                     rows(s2_addr, s_l1 + 2 * BF16_TILE);
+        #endif
         #ifndef GDN_PACKED_TAPS
                     rows(t0_addr, t_l1);
                     rows(t1_addr, t_l1 + BF16_TILE);
@@ -1714,6 +1810,19 @@ struct GdnHead {
                     }
                 }
                 // this core's conv first, then the receivers' copies of the same pages
+        #ifdef PD_SHARE_CONV
+                // Both partners have one item. The two directions write disjoint slots,
+                // so the sender can issue its three transfers while S1 and S2 return.
+                mcast(p_l1, BF16_TILE);
+                mcast(s_l1, BF16_TILE);
+                mcast(t_l1, 4 * BF16_TILE);
+                mcast_count(1);
+                noc_semaphore_wait(ready, receivers);
+                noc_semaphore_set(ready, 0);
+                cb_push_back(CB_P, 1);
+                cb_push_back(CB_S, 3);
+                cb_push_back(CB_T, 4);
+        #else
                 cb_push_back(CB_P, 1);
                 cb_push_back(CB_S, 3);
                 cb_push_back(CB_T, 4);
@@ -1725,6 +1834,7 @@ struct GdnHead {
                     mcast(t_l1, 4 * BF16_TILE);
                     mcast_count(1);
                 }
+        #endif
         #else
         #ifdef GDN_GATES_FIRST
                 noc_async_read_barrier_with_trid(TRID_GATES);  // issued first: they land first
@@ -1787,6 +1897,14 @@ struct GdnHead {
         #endif
 
                 noc_async_read_barrier_with_trid(TRID_SMALL);
+                #ifdef PD_RELEASE_READS
+                if constexpr (get_named_compile_time_arg_val("reads_signal") != 0) {
+                    if (item + 1 == items) {
+                        noc_semaphore_inc(get_noc_addr(get_named_compile_time_arg_val("hub_x"), get_named_compile_time_arg_val("hub_y"),
+                            get_semaphore(get_named_compile_time_arg_val("reads_sem"))), 1);
+                    }
+                }
+                #endif
                 if (item == 0) {
                     cb_push_back(CB_W, HT);  // read with the small tiles
                 }
@@ -1864,6 +1982,22 @@ struct GdnHead {
                     cb_reserve_back(CB_QKV_W, QKV_TILES_W);
                     volatile tt_l1_ptr uint32_t* src = reinterpret_cast<volatile tt_l1_ptr uint32_t*>(get_read_ptr(CB_QKVP_W));
                     volatile tt_l1_ptr uint32_t* dst = reinterpret_cast<volatile tt_l1_ptr uint32_t*>(get_write_ptr(CB_QKV_W));
+        #ifdef PD_QK_FIRST
+                    static_assert(QKV_TILES_W == 12 && HALF_ROW_BYTES == 32);
+                    auto expand = [&](uint32_t t) {
+                        const uint32_t row = (t / 8) * (2 * FACE_BYTES / 4) + (t % 8) * 16;
+                        const uint32_t tile = t * BF16_TILE / 4;
+                        #pragma GCC unroll 8
+                        for (uint32_t w = 0; w < 8; ++w) {
+                            dst[tile + w] = src[row + w];
+                            dst[tile + FACE_BYTES / 4 + w] = src[row + FACE_BYTES / 4 + w];
+                        }
+                    };
+                    for (uint32_t t = 0; t < 8; ++t) expand(t);
+                    cb_push_back(CB_QKV_W, 8);
+                    for (uint32_t t = 8; t < 12; ++t) expand(t);
+                    cb_push_back(CB_QKV_W, 4);
+        #else
                     for (uint32_t t = 0; t < QKV_TILES_W; ++t) {
                         const uint32_t row = ((t >= 8 ? 2 * FACE_BYTES : 0) + ((2 * t) & 15) * HALF_ROW_BYTES) / 4;  // packed row 2t
                         const uint32_t tile = t * BF16_TILE / 4;
@@ -1873,6 +2007,7 @@ struct GdnHead {
                         }
                     }
                     cb_push_back(CB_QKV_W, QKV_TILES_W);
+        #endif
                     cb_pop_front(CB_QKVP_W, 1);
                 }
         #endif
@@ -1903,10 +2038,42 @@ struct GdnHead {
                         noc_async_write_page(page, state, l1 + t * FP32_TILE);
                     }
                 }
+        #ifndef PD_STATE_TRID
                 noc_async_write_barrier();
                 cb_pop_front(CB_OUTS, STATE_TILES);
 
+        #endif
                 cb_wait_front(CB_OUTG, HT);
+        #ifdef PD_HEAD_READY
+        #ifndef GDN_OUT_HUB
+        #error PD_HEAD_READY needs the GDN hub destination
+        #endif
+                {
+                    const uint32_t l1 = get_read_ptr(CB_OUTG);
+                    for (uint32_t c = col0; c < col0 + NJ; ++c) {
+                        const uint32_t src = l1 + c * BF16_TILE;
+                        const uint64_t to = get_noc_addr(hub_x, hub_y, hub_slot + 64 * (head * HT + c));
+        #ifdef PD_STATE_TRID
+                        noc_async_write_one_packet_with_trid(src, to, HALF_ROW_BYTES, 1);
+                        noc_async_write_one_packet_with_trid(src + FACE_BYTES, to + HALF_ROW_BYTES, HALF_ROW_BYTES, 1);
+        #else
+                        noc_async_write(src, to, HALF_ROW_BYTES);
+                        noc_async_write(src + FACE_BYTES, to + HALF_ROW_BYTES, HALF_ROW_BYTES);
+        #endif
+                    }
+        #ifdef PD_STATE_TRID
+                    noc_async_write_set_trid(0);
+        #endif
+                    if (item + 1 == items) {
+        #ifdef PD_STATE_TRID
+                        noc_async_write_barrier_with_trid(1);
+        #else
+                        noc_async_write_barrier();
+        #endif
+                        noc_semaphore_inc(get_noc_addr(hub_x, hub_y, get_semaphore(get_named_compile_time_arg_val("handoff_sem"))), 1);
+                    }
+                }
+        #endif
                 {
                     const uint32_t l1 = get_read_ptr(CB_OUTG);
                     for (uint32_t c = 0; c < HT; ++c) {
@@ -1915,7 +2082,7 @@ struct GdnHead {
                         }
                         const uint32_t page = head * HT + c;
                         const uint32_t src = l1 + c * BF16_TILE;
-        #ifdef GDN_OUT_HUB
+        #if defined(GDN_OUT_HUB) && !defined(PD_HEAD_READY)
                         {  // row 0 to the hub's slot first: the hub's step starts from it
                             const uint64_t to = get_noc_addr(hub_x, hub_y, hub_slot + 64 * page);
                             noc_async_write(src, to, HALF_ROW_BYTES);
@@ -1933,11 +2100,21 @@ struct GdnHead {
                     }
                 }
                 noc_async_write_barrier();
+        #ifdef PD_STATE_TRID
+                cb_pop_front(CB_OUTS, STATE_TILES);
+        #endif
                 cb_pop_front(CB_OUTG, HT);
                 if constexpr (SPLIT > 1) {
                     noc_async_atomic_barrier();  // the gather counts have landed
                 }
             }
+
+        #ifdef PD_HEAD_READY
+            if (!items) {
+                noc_semaphore_inc(get_noc_addr(hub_x, hub_y, get_semaphore(get_named_compile_time_arg_val("handoff_sem"))), 1);
+            }
+            noc_async_atomic_barrier();
+        #endif
         }
 #elif defined(COMPILE_FOR_TRISC)
         static FORCE_INLINE void run(Args args) {

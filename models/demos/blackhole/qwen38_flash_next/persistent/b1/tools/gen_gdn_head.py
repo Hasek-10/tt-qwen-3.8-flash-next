@@ -61,6 +61,84 @@ rns = one(rns, "constexpr uint32_t CB_P = 0, CB_S = 1, CB_T = 2, CB_Z = 3, CB_AB
 rns = one(rns, "constexpr uint32_t SEM_READY = 0, SEM_VALID = 1, SMALL_COUNT = QKV_TILES + 1;", "constexpr uint32_t SMALL_COUNT = QKV_TILES + 1;")
 rns = one(rns, "constexpr uint32_t packed_offset(", "FORCE_INLINE constexpr uint32_t packed_offset(")
 rbody = drop_debug(body_of(reader))
+
+# For a single pair, both cores have the identical CB addresses and one item.
+# The receiver supplies S1,S2. Its READY now also acknowledges the remote copy.
+ready = "            noc_semaphore_inc(get_noc_addr(sx, sy, get_semaphore(SEM_READY)), 1);"
+assert rbody.count(ready) == 1
+rbody = rbody.replace(ready, """#ifdef PD_SHARE_CONV
+#if GDN_SPLIT != 2 || !defined(GDN_STATE_LATE) || !defined(GDN_GATES_EARLY) || !defined(GDN_PACKED_TAPS)
+#error PD_SHARE_CONV requires two packed partners with late state and early gates
+#endif
+            noc_async_read_set_trid(1);
+            bool pushed = false;
+            for (uint32_t t = 0; t < QKV_TILES; ++t) {
+                if (!pushed && ncrisc_noc_read_with_transaction_id_flushed(noc_index, TRID_GATES)) {
+                    push_gates();
+                    pushed = true;
+                }
+                const uint64_t at = s1.get_noc_addr(ids[t], 0);
+                const uint32_t offset = static_cast<uint32_t>(at) - s1_addr;
+                const uint32_t dst = s_l1 + BF16_TILE + packed_offset(t);
+                noc_async_read_one_packet_set_state(at, PACKED_ROWS_BYTES);
+                noc_async_read_one_packet_with_state(s1_addr + offset, dst);
+                noc_async_read_one_packet_with_state(s1_addr + offset + FACE_BYTES, dst + FACE_BYTES);
+                noc_async_read_one_packet_with_state(s2_addr + offset, dst + BF16_TILE);
+                noc_async_read_one_packet_with_state(s2_addr + offset + FACE_BYTES, dst + BF16_TILE + FACE_BYTES);
+            }
+            noc_async_read_set_trid(0);
+            if (!pushed) {
+                noc_async_read_barrier_with_trid(TRID_GATES);
+                push_gates();
+            }
+            noc_async_read_barrier_with_trid(1);
+            noc_async_write(s_l1 + BF16_TILE, get_noc_addr(sx, sy, s_l1 + BF16_TILE), 2 * BF16_TILE);
+            noc_async_write_barrier();
+#endif
+""" + ready)
+i = rbody.index("#ifdef GDN_GATES_FIRST", rbody.index(ready))
+rbody = rbody[:i] + rbody[i:].replace("#ifdef GDN_GATES_FIRST", "#if defined(GDN_GATES_FIRST) && !defined(PD_SHARE_CONV)", 1)
+a = rbody.index("            rows(s1_addr,")
+b = rbody.index(";", rbody.index("rows(s2_addr,", a)) + 1
+rbody = rbody[:a] + "#ifndef PD_SHARE_CONV\n" + rbody[a:b] + "\n#endif" + rbody[b:]
+i = rbody.index("        cb_push_back(CB_P, 1);", rbody.index("if (!gates_pushed)"))
+j = rbody.index("#else", rbody.index("            mcast_count(1);", i))
+rbody = rbody[:i] + """#ifdef PD_SHARE_CONV
+        // Both partners have one item. The two directions write disjoint slots,
+        // so the sender can issue its three transfers while S1 and S2 return.
+        mcast(p_l1, BF16_TILE);
+        mcast(s_l1, BF16_TILE);
+        mcast(t_l1, 4 * BF16_TILE);
+        mcast_count(1);
+        noc_semaphore_wait(ready, receivers);
+        noc_semaphore_set(ready, 0);
+        cb_push_back(CB_P, 1);
+        cb_push_back(CB_S, 3);
+        cb_push_back(CB_T, 4);
+#else
+""" + rbody[i:j] + "#endif\n" + rbody[j:]
+
+# The route streams weights only after every head has completed every DRAM read.
+# Move only that notification. State writes and the gated output retain their own barriers.
+def insert_release(body, after, predicate):
+    assert body.count(after) == 1
+    pad = after[:len(after) - len(after.lstrip())]
+    code = [
+        "#ifdef PD_RELEASE_READS",
+        'if constexpr (get_named_compile_time_arg_val("reads_signal") != 0) {',
+        '    if (' + predicate + ') {',
+        '        noc_semaphore_inc(get_noc_addr(get_named_compile_time_arg_val("hub_x"), get_named_compile_time_arg_val("hub_y"),',
+        '            get_semaphore(get_named_compile_time_arg_val("reads_sem"))), 1);',
+        '    }',
+        '}',
+        "#endif",
+    ]
+    return body.replace(after, after + "".join("\n" + pad + line for line in code))
+
+rbody = insert_release(rbody, "    const uint32_t items = get_arg_val<uint32_t>(arg++);", "!items")
+rbody = insert_release(rbody, "        noc_async_read_barrier_with_trid(TRID_SMALL);", "item + 1 == items")
+rbody = insert_release(rbody, "            noc_async_read_barrier();", "item + 1 == items")
+
 assert rbody.count("get_arg_val<uint32_t>(arg++)") == 25
 rbody = rbody.replace("get_arg_val<uint32_t>(arg++)", "args[arg++]")
 rbody = ("\n    constexpr uint32_t CB_P = CT::cb0 + 0, CB_S = CT::cb0 + 1, CB_T = CT::cb0 + 2, CB_Z = CT::cb0 + 3, CB_AB = CT::cb0 + 4;"
@@ -74,6 +152,90 @@ wns = one(wns, "constexpr uint32_t SEM_GATHER = 2;\n", "")
 wns = one(wns, "constexpr uint32_t CB_QKV_W = 11, CB_QKVP_W = 31, QKV_TILES_W = 12;\n", "constexpr uint32_t QKV_TILES_W = 12;\n")
 wns = one(wns, "HEADS = 12, HT = 4, DBG_TILES = 28;", "HEADS = 12, HT = 4;")
 wbody = drop_debug(body_of(writer))
+
+# The norm consumer waits for Q and K (eight tiles), then pops them before
+# recurrence waits for V (four tiles). Retain the original 12-page reservation.
+begin_qkv = wbody.index("            for (uint32_t t = 0; t < QKV_TILES_W;")
+end_qkv = wbody.index("            cb_pop_front(CB_QKVP_W", begin_qkv)
+wbody = wbody[:begin_qkv] + """#ifdef PD_QK_FIRST
+            static_assert(QKV_TILES_W == 12 && HALF_ROW_BYTES == 32);
+            auto expand = [&](uint32_t t) {
+                const uint32_t row = (t / 8) * (2 * FACE_BYTES / 4) + (t % 8) * 16;
+                const uint32_t tile = t * BF16_TILE / 4;
+                #pragma GCC unroll 8
+                for (uint32_t w = 0; w < 8; ++w) {
+                    dst[tile + w] = src[row + w];
+                    dst[tile + FACE_BYTES / 4 + w] = src[row + FACE_BYTES / 4 + w];
+                }
+            };
+            for (uint32_t t = 0; t < 8; ++t) expand(t);
+            cb_push_back(CB_QKV_W, 8);
+            for (uint32_t t = 8; t < 12; ++t) expand(t);
+            cb_push_back(CB_QKV_W, 4);
+#else
+""" + wbody[begin_qkv:end_qkv] + "#endif\n" + wbody[end_qkv:]
+
+# The hub consumes only its own L1 copy. Acknowledge it after every owned
+# row has landed. The ordinary output tensor still drains before CB release.
+gated = "        cb_wait_front(CB_OUTG, HT);"
+assert wbody.count(gated) == 1
+mirror = "#ifdef GDN_OUT_HUB\n                {"
+assert wbody.count(mirror) == 1
+wbody = wbody.replace(mirror, "#if defined(GDN_OUT_HUB) && !defined(PD_HEAD_READY)\n                {")
+# The OUTS reservation must survive until all state pages have landed.
+# Keep the common final barrier for both tensors, including nonfinal items.
+state_begin = wbody.index("        cb_wait_front(CB_OUTS, STATE_TILES);")
+state_end = wbody.index("        noc_async_write_barrier();", state_begin)
+issue = wbody[state_begin:state_end]
+drain = wbody[state_end:wbody.index(gated, state_end)]
+assert drain.strip() == "noc_async_write_barrier();\n        cb_pop_front(CB_OUTS, STATE_TILES);"
+wbody = wbody.replace(issue + drain, issue + "#ifndef PD_STATE_TRID\n" + drain + "#endif\n")
+pop = "        cb_pop_front(CB_OUTG, HT);"
+assert wbody.count(pop) == 1
+wbody = wbody.replace(pop, """#ifdef PD_STATE_TRID
+        cb_pop_front(CB_OUTS, STATE_TILES);
+#endif
+""" + pop)
+wbody = wbody.replace(gated, gated + """
+#ifdef PD_HEAD_READY
+#ifndef GDN_OUT_HUB
+#error PD_HEAD_READY needs the GDN hub destination
+#endif
+        {
+            const uint32_t l1 = get_read_ptr(CB_OUTG);
+            for (uint32_t c = col0; c < col0 + NJ; ++c) {
+                const uint32_t src = l1 + c * BF16_TILE;
+                const uint64_t to = get_noc_addr(hub_x, hub_y, hub_slot + 64 * (head * HT + c));
+#ifdef PD_STATE_TRID
+                noc_async_write_one_packet_with_trid(src, to, HALF_ROW_BYTES, 1);
+                noc_async_write_one_packet_with_trid(src + FACE_BYTES, to + HALF_ROW_BYTES, HALF_ROW_BYTES, 1);
+#else
+                noc_async_write(src, to, HALF_ROW_BYTES);
+                noc_async_write(src + FACE_BYTES, to + HALF_ROW_BYTES, HALF_ROW_BYTES);
+#endif
+            }
+#ifdef PD_STATE_TRID
+            noc_async_write_set_trid(0);
+#endif
+            if (item + 1 == items) {
+#ifdef PD_STATE_TRID
+                noc_async_write_barrier_with_trid(1);
+#else
+                noc_async_write_barrier();
+#endif
+                noc_semaphore_inc(get_noc_addr(hub_x, hub_y, get_semaphore(get_named_compile_time_arg_val("handoff_sem"))), 1);
+            }
+        }
+#endif""")
+wbody += """
+#ifdef PD_HEAD_READY
+    if (!items) {
+        noc_semaphore_inc(get_noc_addr(hub_x, hub_y, get_semaphore(get_named_compile_time_arg_val("handoff_sem"))), 1);
+    }
+    noc_async_atomic_barrier();
+#endif
+"""
+
 assert "DEBUG" not in wbody and "dbg" not in wbody
 wbody = wbody.replace("get_arg_val<uint32_t>(arg++)", "args[arg++]")
 wbody = ("\n    constexpr uint32_t CB_OUTS = CT::cb0 + 25, CB_OUTG = CT::cb0 + 26, CB_OOWN = CT::cb0 + 29, CB_OG = CT::cb0 + 30;"

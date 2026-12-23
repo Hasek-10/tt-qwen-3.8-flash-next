@@ -37,6 +37,11 @@
 #   --device-socket PATH    --lanes only: run the device daemon of the two-process server instead of an HTTP port
 #                           (the lane scheduler on this Unix socket; tools/run_qwen38_chat_frontend.sh serves HTTP
 #                           against it and restarts in seconds; docs/QUIETBOX2.md)
+#   --persistent-decode     decode through the persistent launches (persistent/README.md): the model is built without
+#                           the resident expert pairs and the launches are installed before the warm pass; a test
+#                           build (persistent/SERVING.md), off by default.  Text only, one request at a time, every
+#                           prompt token through the decode step: it refuses --mtp, --prefill-slab, --snapshot-cache-gb,
+#                           --lanes, --device-socket and --bf4-corpus; the prefill is the decode step unless --prefill-mode chunked
 #   --stall-seconds N       a request with no completed device step for N seconds ends the server with exit 1 so a
 #                           supervisor restarts it (default 300; every decode step, prefill event and admission from
 #                           the queue restarts the clock, so a long prompt never trips it); 0 disables the watchdog
@@ -78,7 +83,7 @@ usage() { sed -n '2,/^[^#]/s/^# \{0,1\}//p' "$0" >&2; exit 2; }  # the comment b
 profile= instance=0 devices= checkpoint= cache_root= allocated_context=32768 mtp= port=8000 host=0.0.0.0 long_chunks=
 prefill_slab= lanes= lanes_stall_budget= lanes_prefix_reuse= lanes_conversations= snapshot_cache_gb= snapshot_cache_reserve_gb=
 acceptance= acceptance_prompts= require_json_96= prepare_only= bf4_stage_limit= bf4_corpus= bf4_corpus_verification=
-device_socket=
+device_socket= persistent_decode= prefill_mode_given=
 serve_seconds= python= validate_only= prefill_mode=chunked sampling=1 stall_seconds=300
 agreement_reference= agreement_parts= agreement_full_logits=
 while [[ $# -gt 0 ]]; do
@@ -100,6 +105,7 @@ while [[ $# -gt 0 ]]; do
         --snapshot-cache-gb) snapshot_cache_gb=${2-}; shift 2 ;;
         --snapshot-cache-reserve-gb) snapshot_cache_reserve_gb=${2-}; shift 2 ;;
         --device-socket) device_socket=${2-}; shift 2 ;;
+        --persistent-decode) persistent_decode=1; shift ;;
         --stall-seconds) stall_seconds=${2-}; shift 2 ;;
         --port) port=${2-}; shift 2 ;;
         --host) host=${2-}; shift 2 ;;
@@ -112,7 +118,7 @@ while [[ $# -gt 0 ]]; do
         --bf4-corpus-verification) bf4_corpus_verification=${2-}; shift 2 ;;
         --serve-seconds) serve_seconds=${2-}; shift 2 ;;
         --python) python=${2-}; shift 2 ;;
-        --prefill-mode) prefill_mode=${2-}; shift 2 ;;
+        --prefill-mode) prefill_mode=${2-}; prefill_mode_given=1; shift 2 ;;
         --validate-only) validate_only=1; shift ;;
         --agreement-reference) agreement_reference=${2-}; shift 2 ;;
         --agreement-parts) agreement_parts=${2-}; shift 2 ;;
@@ -148,6 +154,18 @@ done
     || die "--snapshot-cache-reserve-gb needs --snapshot-cache-gb"
 [[ -z "$device_socket" || -n "$lanes" ]] || die "--device-socket needs --lanes (the daemon serves the lane scheduler)"
 [[ -z "$lanes" ]] || sampling=  # the lanes resolve by argmax: the server refuses --sampling beside --lanes
+if [[ -n "$persistent_decode" ]]; then
+    # The persistent launches stream their own expert layout, so the process holds no resident experts: everything that
+    # runs today's MoE on them is refused here by name (the server refuses the same).
+    [[ -z "$mtp" ]] || die "--persistent-decode decodes one row a step: it does not combine with --mtp"
+    [[ -z "$prefill_slab" ]] || die "--persistent-decode runs the prefill in chunks on the launches' banks, not in slabs: it does not combine with --prefill-slab"
+    [[ -z "$snapshot_cache_gb" ]] || die "--persistent-decode does not combine with --snapshot-cache-gb (its snapshots are the slab prefill's)"
+    [[ -z "$lanes" && -z "$device_socket" ]] || die "--persistent-decode serves one request at a time: it does not combine with --lanes or --device-socket"
+    [[ -z "$bf4_corpus" ]] || die "--persistent-decode reads the production BF4 cache: it does not combine with --bf4-corpus"
+    # the prefill: every prompt token through the decode step unless --prefill-mode chunked is given, in which case the
+    # chunk bodies run with the routed experts on the launches' banks (persistent/serving/prefill.py)
+    [[ -n "$prefill_mode_given" ]] || prefill_mode=teacher_forced
+fi
 [[ -z "${TT_METAL_HOME:-}" || "$(cd -- "$TT_METAL_HOME" && pwd -P)" == "$REPO_ROOT" ]] \
     || die "TT_METAL_HOME=$TT_METAL_HOME is not this checkout ($REPO_ROOT); unset it or run that checkout's launcher"
 for name in checkpoint cache_root acceptance_prompts bf4_corpus bf4_corpus_verification python agreement_reference agreement_full_logits device_socket; do
@@ -253,6 +271,7 @@ fi
 [[ -z "$snapshot_cache_gb" ]] || args+=(--snapshot-cache-gb "$snapshot_cache_gb")
 [[ -z "$snapshot_cache_reserve_gb" ]] || args+=(--snapshot-cache-reserve-gb "$snapshot_cache_reserve_gb")
 [[ -z "$device_socket" ]] || args+=(--serve-device-socket "$device_socket")
+[[ -z "$persistent_decode" ]] || args+=(--persistent-decode)
 [[ -z "$long_chunks" ]] || args+=(--long-chunks)
 if [[ -n "$prefill_slab" ]]; then
     [[ "$prefill_slab" =~ ^[0-9]+$ && $((prefill_slab % 128)) == 0 && "$prefill_slab" -ge 256 && "$prefill_slab" -le 4096 ]] \

@@ -223,7 +223,8 @@ def prepare_cpu(
 ) -> tuple[Any, Qwen38RetainedCPUTokenOracle]:
     """Bind the checkpoint, the cache roots, the optional CPU-staged BF4 corpus and the CPU oracle; the resident
     build follows ``--allocated-context`` (the default when the caller has no such option); the mesh contract takes
-    the profile's route, which must be resolved by now."""
+    the profile's route, which must be resolved by now.  With ``args.persistent_decode`` the build is prepared without
+    the resident expert pairs (the builder's streamed residency)."""
 
     if hardware_profile.route is None:
         raise RuntimeAdmissionError(f"profile {hardware_profile.lane} has no route yet; resolve it before preparing")
@@ -246,6 +247,8 @@ def prepare_cpu(
         bf4_corpus_verification=getattr(args, "bf4_corpus_verification", None),
         bf4_producer=producer,
         marker=marker,
+        # --persistent-decode (the chat server): the model without the resident expert pairs
+        expert_residency="streamed" if getattr(args, "persistent_decode", False) else "resident",
     )
     oracle = load_retained_cpu_token_oracle(getattr(args, "cpu_oracle", None) or DEFAULT_CPU_ORACLE)
     marker("after-cpu-preparation")

@@ -1,0 +1,8166 @@
+{
+ "rings": {
+  "s2+fused+lean+sender+ring+tile+w2+ids+links+vhub+one+join+link+two+union+x4+h1+rebase": {
+   "args": 480,
+   "args_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "bounded": false,
+   "cbs": 496,
+   "chips": [
+    69376,
+    69376,
+    69376,
+    69376
+   ],
+   "code": 68144,
+   "code_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "common": 0,
+   "sems": 256,
+   "top_cb": 30,
+   "top_sem": 15,
+   "total": 69376
+  },
+  "s2+fused+lean+sender+ring+tile+w2+ids+links+vhub+one+join+link+union+x4+h1+rebase+fine": {
+   "args": 480,
+   "args_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "bounded": false,
+   "cbs": 496,
+   "chips": [
+    69008,
+    69008,
+    69008,
+    69008
+   ],
+   "code": 67776,
+   "code_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "common": 0,
+   "sems": 256,
+   "top_cb": 30,
+   "top_sem": 15,
+   "total": 69008
+  },
+  "s4+fused+lean+sender+reader+ring+tile+w2+ids+links+vhub+one+join+link+two+union+x4+h1+rebase": {
+   "args": 480,
+   "args_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "bounded": false,
+   "cbs": 496,
+   "chips": [
+    69376,
+    69376,
+    69376,
+    69376
+   ],
+   "code": 68144,
+   "code_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "common": 0,
+   "sems": 256,
+   "top_cb": 30,
+   "top_sem": 15,
+   "total": 69376
+  },
+  "s4+fused+lean+sender+reader+ring+tile+w2+ids+links+vhub+one+join+link+union+x4+h1+rebase+fine": {
+   "args": 480,
+   "args_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "bounded": false,
+   "cbs": 496,
+   "chips": [
+    69008,
+    69008,
+    69008,
+    69008
+   ],
+   "code": 67776,
+   "code_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "common": 0,
+   "sems": 256,
+   "top_cb": 30,
+   "top_sem": 15,
+   "total": 69008
+  },
+  "s4+fused+lean+sender+ring+d5+tile+w2+ids+links+vhub+one+join+link+two+union+x4+h1+rebase": {
+   "args": 480,
+   "args_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "bounded": false,
+   "cbs": 496,
+   "chips": [
+    69376,
+    69376,
+    69376,
+    69376
+   ],
+   "code": 68144,
+   "code_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "common": 0,
+   "sems": 256,
+   "top_cb": 30,
+   "top_sem": 15,
+   "total": 69376
+  },
+  "s4+fused+lean+sender+ring+d5+tile+w2+ids+links+vhub+one+join+link+union+x4+h1+rebase+fine": {
+   "args": 480,
+   "args_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "bounded": false,
+   "cbs": 496,
+   "chips": [
+    69008,
+    69008,
+    69008,
+    69008
+   ],
+   "code": 67776,
+   "code_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "common": 0,
+   "sems": 256,
+   "top_cb": 30,
+   "top_sem": 15,
+   "total": 69008
+  },
+  "s4+fused+lean+sender+ring+tile+w2+ids+links+vhub": {
+   "args": 400,
+   "args_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "bounded": false,
+   "cbs": 496,
+   "chips": [
+    63616,
+    63616,
+    63616,
+    63616
+   ],
+   "code": 62464,
+   "code_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "common": 0,
+   "sems": 256,
+   "top_cb": 30,
+   "top_sem": 15,
+   "total": 63616
+  },
+  "s4+fused+lean+sender+ring+tile+w2+ids+links+vhub+fine": {
+   "args": 400,
+   "args_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "bounded": false,
+   "cbs": 496,
+   "chips": [
+    63792,
+    63792,
+    63792,
+    63792
+   ],
+   "code": 62640,
+   "code_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "common": 0,
+   "sems": 256,
+   "top_cb": 30,
+   "top_sem": 15,
+   "total": 63792
+  },
+  "s4+fused+lean+sender+ring+tile+w2+ids+links+vhub+h1": {
+   "args": 400,
+   "args_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "bounded": false,
+   "cbs": 496,
+   "chips": [
+    64240,
+    64240,
+    64240,
+    64240
+   ],
+   "code": 63088,
+   "code_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "common": 0,
+   "sems": 256,
+   "top_cb": 30,
+   "top_sem": 15,
+   "total": 64240
+  },
+  "s4+fused+lean+sender+ring+tile+w2+ids+links+vhub+h1+fine": {
+   "args": 400,
+   "args_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "bounded": false,
+   "cbs": 496,
+   "chips": [
+    64448,
+    64448,
+    64448,
+    64448
+   ],
+   "code": 63296,
+   "code_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "common": 0,
+   "sems": 256,
+   "top_cb": 30,
+   "top_sem": 15,
+   "total": 64448
+  },
+  "s4+fused+lean+sender+ring+tile+w2+ids+links+vhub+h1+rebase": {
+   "args": 400,
+   "args_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "bounded": false,
+   "cbs": 496,
+   "chips": [
+    64240,
+    64240,
+    64240,
+    64240
+   ],
+   "code": 63088,
+   "code_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "common": 0,
+   "sems": 256,
+   "top_cb": 30,
+   "top_sem": 15,
+   "total": 64240
+  },
+  "s4+fused+lean+sender+ring+tile+w2+ids+links+vhub+h1+rebase+fine": {
+   "args": 400,
+   "args_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "bounded": false,
+   "cbs": 496,
+   "chips": [
+    64464,
+    64464,
+    64464,
+    64464
+   ],
+   "code": 63312,
+   "code_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "common": 0,
+   "sems": 256,
+   "top_cb": 30,
+   "top_sem": 15,
+   "total": 64464
+  },
+  "s4+fused+lean+sender+ring+tile+w2+ids+links+vhub+one": {
+   "args": 480,
+   "args_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "bounded": false,
+   "cbs": 496,
+   "chips": [
+    66752,
+    66752,
+    66752,
+    66752
+   ],
+   "code": 65520,
+   "code_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "common": 0,
+   "sems": 256,
+   "top_cb": 30,
+   "top_sem": 15,
+   "total": 66752
+  },
+  "s4+fused+lean+sender+ring+tile+w2+ids+links+vhub+one+fine": {
+   "args": 480,
+   "args_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "bounded": false,
+   "cbs": 496,
+   "chips": [
+    68976,
+    68976,
+    68976,
+    68976
+   ],
+   "code": 67744,
+   "code_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "common": 0,
+   "sems": 256,
+   "top_cb": 30,
+   "top_sem": 15,
+   "total": 68976
+  },
+  "s4+fused+lean+sender+ring+tile+w2+ids+links+vhub+one+group": {
+   "args": 480,
+   "args_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "bounded": false,
+   "cbs": 496,
+   "chips": [
+    67376,
+    67376,
+    67376,
+    67376
+   ],
+   "code": 66144,
+   "code_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "common": 0,
+   "sems": 256,
+   "top_cb": 30,
+   "top_sem": 15,
+   "total": 67376
+  },
+  "s4+fused+lean+sender+ring+tile+w2+ids+links+vhub+one+group+fine": {
+   "args": 480,
+   "args_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "bounded": false,
+   "cbs": 496,
+   "chips": [
+    69328,
+    69328,
+    69328,
+    69328
+   ],
+   "code": 68096,
+   "code_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "common": 0,
+   "sems": 256,
+   "top_cb": 30,
+   "top_sem": 15,
+   "total": 69328
+  },
+  "s4+fused+lean+sender+ring+tile+w2+ids+links+vhub+one+group+h1": {
+   "args": 480,
+   "args_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "bounded": false,
+   "cbs": 496,
+   "chips": [
+    67904,
+    67904,
+    67904,
+    67904
+   ],
+   "code": 66672,
+   "code_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "common": 0,
+   "sems": 256,
+   "top_cb": 30,
+   "top_sem": 15,
+   "total": 67904
+  },
+  "s4+fused+lean+sender+ring+tile+w2+ids+links+vhub+one+group+h1+fine": {
+   "args": 480,
+   "args_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "bounded": false,
+   "cbs": 496,
+   "chips": [
+    69824,
+    69824,
+    69824,
+    69824
+   ],
+   "code": 68592,
+   "code_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "common": 0,
+   "sems": 256,
+   "top_cb": 30,
+   "top_sem": 15,
+   "total": 69824
+  },
+  "s4+fused+lean+sender+ring+tile+w2+ids+links+vhub+one+group+h1+rebase": {
+   "args": 480,
+   "args_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "bounded": false,
+   "cbs": 496,
+   "chips": [
+    67888,
+    67888,
+    67888,
+    67888
+   ],
+   "code": 66656,
+   "code_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "common": 0,
+   "sems": 256,
+   "top_cb": 30,
+   "top_sem": 15,
+   "total": 67888
+  },
+  "s4+fused+lean+sender+ring+tile+w2+ids+links+vhub+one+group+h1+rebase+fine": {
+   "args": 480,
+   "args_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "bounded": false,
+   "cbs": 496,
+   "chips": [
+    69808,
+    69808,
+    69808,
+    69808
+   ],
+   "code": 68576,
+   "code_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "common": 0,
+   "sems": 256,
+   "top_cb": 30,
+   "top_sem": 15,
+   "total": 69808
+  },
+  "s4+fused+lean+sender+ring+tile+w2+ids+links+vhub+one+group+join": {
+   "args": 480,
+   "args_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "bounded": false,
+   "cbs": 496,
+   "chips": [
+    67440,
+    67440,
+    67440,
+    67440
+   ],
+   "code": 66208,
+   "code_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "common": 0,
+   "sems": 256,
+   "top_cb": 30,
+   "top_sem": 15,
+   "total": 67440
+  },
+  "s4+fused+lean+sender+ring+tile+w2+ids+links+vhub+one+group+join+fine": {
+   "args": 480,
+   "args_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "bounded": false,
+   "cbs": 496,
+   "chips": [
+    69376,
+    69376,
+    69376,
+    69376
+   ],
+   "code": 68144,
+   "code_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "common": 0,
+   "sems": 256,
+   "top_cb": 30,
+   "top_sem": 15,
+   "total": 69376
+  },
+  "s4+fused+lean+sender+ring+tile+w2+ids+links+vhub+one+group+join+h1": {
+   "args": 480,
+   "args_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "bounded": false,
+   "cbs": 496,
+   "chips": [
+    67952,
+    67952,
+    67952,
+    67952
+   ],
+   "code": 66720,
+   "code_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "common": 0,
+   "sems": 256,
+   "top_cb": 30,
+   "top_sem": 15,
+   "total": 67952
+  },
+  "s4+fused+lean+sender+ring+tile+w2+ids+links+vhub+one+group+join+h1+fine": {
+   "args": 480,
+   "args_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "bounded": false,
+   "cbs": 496,
+   "chips": [
+    69872,
+    69872,
+    69872,
+    69872
+   ],
+   "code": 68640,
+   "code_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "common": 0,
+   "sems": 256,
+   "top_cb": 30,
+   "top_sem": 15,
+   "total": 69872
+  },
+  "s4+fused+lean+sender+ring+tile+w2+ids+links+vhub+one+group+join+h1+rebase": {
+   "args": 480,
+   "args_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "bounded": false,
+   "cbs": 496,
+   "chips": [
+    67936,
+    67936,
+    67936,
+    67936
+   ],
+   "code": 66704,
+   "code_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "common": 0,
+   "sems": 256,
+   "top_cb": 30,
+   "top_sem": 15,
+   "total": 67936
+  },
+  "s4+fused+lean+sender+ring+tile+w2+ids+links+vhub+one+group+join+h1+rebase+fine": {
+   "args": 480,
+   "args_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "bounded": false,
+   "cbs": 496,
+   "chips": [
+    69856,
+    69856,
+    69856,
+    69856
+   ],
+   "code": 68624,
+   "code_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "common": 0,
+   "sems": 256,
+   "top_cb": 30,
+   "top_sem": 15,
+   "total": 69856
+  },
+  "s4+fused+lean+sender+ring+tile+w2+ids+links+vhub+one+group+join+rebase": {
+   "args": 480,
+   "args_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "bounded": false,
+   "cbs": 496,
+   "chips": [
+    67424,
+    67424,
+    67424,
+    67424
+   ],
+   "code": 66192,
+   "code_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "common": 0,
+   "sems": 256,
+   "top_cb": 30,
+   "top_sem": 15,
+   "total": 67424
+  },
+  "s4+fused+lean+sender+ring+tile+w2+ids+links+vhub+one+group+join+rebase+fine": {
+   "args": 480,
+   "args_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "bounded": false,
+   "cbs": 496,
+   "chips": [
+    69360,
+    69360,
+    69360,
+    69360
+   ],
+   "code": 68128,
+   "code_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "common": 0,
+   "sems": 256,
+   "top_cb": 30,
+   "top_sem": 15,
+   "total": 69360
+  },
+  "s4+fused+lean+sender+ring+tile+w2+ids+links+vhub+one+group+join+union": {
+   "args": 480,
+   "args_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "bounded": false,
+   "cbs": 496,
+   "chips": [
+    66848,
+    66848,
+    66848,
+    66848
+   ],
+   "code": 65616,
+   "code_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "common": 0,
+   "sems": 256,
+   "top_cb": 30,
+   "top_sem": 15,
+   "total": 66848
+  },
+  "s4+fused+lean+sender+ring+tile+w2+ids+links+vhub+one+group+join+union+fine": {
+   "args": 480,
+   "args_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "bounded": false,
+   "cbs": 496,
+   "chips": [
+    68848,
+    68848,
+    68848,
+    68848
+   ],
+   "code": 67616,
+   "code_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "common": 0,
+   "sems": 256,
+   "top_cb": 30,
+   "top_sem": 15,
+   "total": 68848
+  },
+  "s4+fused+lean+sender+ring+tile+w2+ids+links+vhub+one+group+join+union+h1": {
+   "args": 480,
+   "args_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "bounded": false,
+   "cbs": 496,
+   "chips": [
+    67424,
+    67424,
+    67424,
+    67424
+   ],
+   "code": 66192,
+   "code_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "common": 0,
+   "sems": 256,
+   "top_cb": 30,
+   "top_sem": 15,
+   "total": 67424
+  },
+  "s4+fused+lean+sender+ring+tile+w2+ids+links+vhub+one+group+join+union+h1+fine": {
+   "args": 480,
+   "args_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "bounded": false,
+   "cbs": 496,
+   "chips": [
+    69424,
+    69424,
+    69424,
+    69424
+   ],
+   "code": 68192,
+   "code_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "common": 0,
+   "sems": 256,
+   "top_cb": 30,
+   "top_sem": 15,
+   "total": 69424
+  },
+  "s4+fused+lean+sender+ring+tile+w2+ids+links+vhub+one+group+join+union+h1+rebase": {
+   "args": 480,
+   "args_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "bounded": false,
+   "cbs": 496,
+   "chips": [
+    67392,
+    67392,
+    67392,
+    67392
+   ],
+   "code": 66160,
+   "code_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "common": 0,
+   "sems": 256,
+   "top_cb": 30,
+   "top_sem": 15,
+   "total": 67392
+  },
+  "s4+fused+lean+sender+ring+tile+w2+ids+links+vhub+one+group+join+union+h1+rebase+fine": {
+   "args": 480,
+   "args_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "bounded": false,
+   "cbs": 496,
+   "chips": [
+    69408,
+    69408,
+    69408,
+    69408
+   ],
+   "code": 68176,
+   "code_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "common": 0,
+   "sems": 256,
+   "top_cb": 30,
+   "top_sem": 15,
+   "total": 69408
+  },
+  "s4+fused+lean+sender+ring+tile+w2+ids+links+vhub+one+group+join+union+rebase": {
+   "args": 480,
+   "args_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "bounded": false,
+   "cbs": 496,
+   "chips": [
+    66848,
+    66848,
+    66848,
+    66848
+   ],
+   "code": 65616,
+   "code_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "common": 0,
+   "sems": 256,
+   "top_cb": 30,
+   "top_sem": 15,
+   "total": 66848
+  },
+  "s4+fused+lean+sender+ring+tile+w2+ids+links+vhub+one+group+join+union+rebase+fine": {
+   "args": 480,
+   "args_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "bounded": false,
+   "cbs": 496,
+   "chips": [
+    68848,
+    68848,
+    68848,
+    68848
+   ],
+   "code": 67616,
+   "code_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "common": 0,
+   "sems": 256,
+   "top_cb": 30,
+   "top_sem": 15,
+   "total": 68848
+  },
+  "s4+fused+lean+sender+ring+tile+w2+ids+links+vhub+one+group+join+union+x4": {
+   "args": 480,
+   "args_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "bounded": false,
+   "cbs": 496,
+   "chips": [
+    66960,
+    66960,
+    66960,
+    66960
+   ],
+   "code": 65728,
+   "code_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "common": 0,
+   "sems": 256,
+   "top_cb": 30,
+   "top_sem": 15,
+   "total": 66960
+  },
+  "s4+fused+lean+sender+ring+tile+w2+ids+links+vhub+one+group+join+union+x4+fine": {
+   "args": 480,
+   "args_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "bounded": false,
+   "cbs": 496,
+   "chips": [
+    68960,
+    68960,
+    68960,
+    68960
+   ],
+   "code": 67728,
+   "code_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "common": 0,
+   "sems": 256,
+   "top_cb": 30,
+   "top_sem": 15,
+   "total": 68960
+  },
+  "s4+fused+lean+sender+ring+tile+w2+ids+links+vhub+one+group+join+union+x4+h1": {
+   "args": 480,
+   "args_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "bounded": false,
+   "cbs": 496,
+   "chips": [
+    67536,
+    67536,
+    67536,
+    67536
+   ],
+   "code": 66304,
+   "code_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "common": 0,
+   "sems": 256,
+   "top_cb": 30,
+   "top_sem": 15,
+   "total": 67536
+  },
+  "s4+fused+lean+sender+ring+tile+w2+ids+links+vhub+one+group+join+union+x4+h1+fine": {
+   "args": 480,
+   "args_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "bounded": false,
+   "cbs": 496,
+   "chips": [
+    69520,
+    69520,
+    69520,
+    69520
+   ],
+   "code": 68288,
+   "code_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "common": 0,
+   "sems": 256,
+   "top_cb": 30,
+   "top_sem": 15,
+   "total": 69520
+  },
+  "s4+fused+lean+sender+ring+tile+w2+ids+links+vhub+one+group+join+union+x4+h1+rebase": {
+   "args": 480,
+   "args_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "bounded": false,
+   "cbs": 496,
+   "chips": [
+    67520,
+    67520,
+    67520,
+    67520
+   ],
+   "code": 66288,
+   "code_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "common": 0,
+   "sems": 256,
+   "top_cb": 30,
+   "top_sem": 15,
+   "total": 67520
+  },
+  "s4+fused+lean+sender+ring+tile+w2+ids+links+vhub+one+group+join+union+x4+h1+rebase+fine": {
+   "args": 480,
+   "args_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "bounded": false,
+   "cbs": 496,
+   "chips": [
+    69504,
+    69504,
+    69504,
+    69504
+   ],
+   "code": 68272,
+   "code_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "common": 0,
+   "sems": 256,
+   "top_cb": 30,
+   "top_sem": 15,
+   "total": 69504
+  },
+  "s4+fused+lean+sender+ring+tile+w2+ids+links+vhub+one+group+join+union+x4+rebase": {
+   "args": 480,
+   "args_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "bounded": false,
+   "cbs": 496,
+   "chips": [
+    66944,
+    66944,
+    66944,
+    66944
+   ],
+   "code": 65712,
+   "code_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "common": 0,
+   "sems": 256,
+   "top_cb": 30,
+   "top_sem": 15,
+   "total": 66944
+  },
+  "s4+fused+lean+sender+ring+tile+w2+ids+links+vhub+one+group+join+union+x4+rebase+fine": {
+   "args": 480,
+   "args_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "bounded": false,
+   "cbs": 496,
+   "chips": [
+    68960,
+    68960,
+    68960,
+    68960
+   ],
+   "code": 67728,
+   "code_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "common": 0,
+   "sems": 256,
+   "top_cb": 30,
+   "top_sem": 15,
+   "total": 68960
+  },
+  "s4+fused+lean+sender+ring+tile+w2+ids+links+vhub+one+group+join+x4": {
+   "args": 480,
+   "args_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "bounded": false,
+   "cbs": 496,
+   "chips": [
+    67552,
+    67552,
+    67552,
+    67552
+   ],
+   "code": 66320,
+   "code_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "common": 0,
+   "sems": 256,
+   "top_cb": 30,
+   "top_sem": 15,
+   "total": 67552
+  },
+  "s4+fused+lean+sender+ring+tile+w2+ids+links+vhub+one+group+join+x4+fine": {
+   "args": 480,
+   "args_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "bounded": false,
+   "cbs": 496,
+   "chips": [
+    69488,
+    69488,
+    69488,
+    69488
+   ],
+   "code": 68256,
+   "code_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "common": 0,
+   "sems": 256,
+   "top_cb": 30,
+   "top_sem": 15,
+   "total": 69488
+  },
+  "s4+fused+lean+sender+ring+tile+w2+ids+links+vhub+one+group+join+x4+h1": {
+   "args": 480,
+   "args_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "bounded": false,
+   "cbs": 496,
+   "chips": [
+    68064,
+    68064,
+    68064,
+    68064
+   ],
+   "code": 66832,
+   "code_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "common": 0,
+   "sems": 256,
+   "top_cb": 30,
+   "top_sem": 15,
+   "total": 68064
+  },
+  "s4+fused+lean+sender+ring+tile+w2+ids+links+vhub+one+group+join+x4+h1+fine": {
+   "args": 480,
+   "args_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "bounded": false,
+   "cbs": 496,
+   "chips": [
+    69984,
+    69984,
+    69984,
+    69984
+   ],
+   "code": 68752,
+   "code_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "common": 0,
+   "sems": 256,
+   "top_cb": 30,
+   "top_sem": 15,
+   "total": 69984
+  },
+  "s4+fused+lean+sender+ring+tile+w2+ids+links+vhub+one+group+join+x4+h1+rebase": {
+   "args": 480,
+   "args_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "bounded": false,
+   "cbs": 496,
+   "chips": [
+    68048,
+    68048,
+    68048,
+    68048
+   ],
+   "code": 66816,
+   "code_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "common": 0,
+   "sems": 256,
+   "top_cb": 30,
+   "top_sem": 15,
+   "total": 68048
+  },
+  "s4+fused+lean+sender+ring+tile+w2+ids+links+vhub+one+group+join+x4+h1+rebase+fine": {
+   "args": 480,
+   "args_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "bounded": false,
+   "cbs": 496,
+   "chips": [
+    69968,
+    69968,
+    69968,
+    69968
+   ],
+   "code": 68736,
+   "code_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "common": 0,
+   "sems": 256,
+   "top_cb": 30,
+   "top_sem": 15,
+   "total": 69968
+  },
+  "s4+fused+lean+sender+ring+tile+w2+ids+links+vhub+one+group+join+x4+rebase": {
+   "args": 480,
+   "args_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "bounded": false,
+   "cbs": 496,
+   "chips": [
+    67536,
+    67536,
+    67536,
+    67536
+   ],
+   "code": 66304,
+   "code_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "common": 0,
+   "sems": 256,
+   "top_cb": 30,
+   "top_sem": 15,
+   "total": 67536
+  },
+  "s4+fused+lean+sender+ring+tile+w2+ids+links+vhub+one+group+join+x4+rebase+fine": {
+   "args": 480,
+   "args_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "bounded": false,
+   "cbs": 496,
+   "chips": [
+    69472,
+    69472,
+    69472,
+    69472
+   ],
+   "code": 68240,
+   "code_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "common": 0,
+   "sems": 256,
+   "top_cb": 30,
+   "top_sem": 15,
+   "total": 69472
+  },
+  "s4+fused+lean+sender+ring+tile+w2+ids+links+vhub+one+group+rebase": {
+   "args": 480,
+   "args_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "bounded": false,
+   "cbs": 496,
+   "chips": [
+    67376,
+    67376,
+    67376,
+    67376
+   ],
+   "code": 66144,
+   "code_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "common": 0,
+   "sems": 256,
+   "top_cb": 30,
+   "top_sem": 15,
+   "total": 67376
+  },
+  "s4+fused+lean+sender+ring+tile+w2+ids+links+vhub+one+group+rebase+fine": {
+   "args": 480,
+   "args_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "bounded": false,
+   "cbs": 496,
+   "chips": [
+    69312,
+    69312,
+    69312,
+    69312
+   ],
+   "code": 68080,
+   "code_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "common": 0,
+   "sems": 256,
+   "top_cb": 30,
+   "top_sem": 15,
+   "total": 69312
+  },
+  "s4+fused+lean+sender+ring+tile+w2+ids+links+vhub+one+group+union": {
+   "args": 480,
+   "args_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "bounded": false,
+   "cbs": 496,
+   "chips": [
+    66784,
+    66784,
+    66784,
+    66784
+   ],
+   "code": 65552,
+   "code_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "common": 0,
+   "sems": 256,
+   "top_cb": 30,
+   "top_sem": 15,
+   "total": 66784
+  },
+  "s4+fused+lean+sender+ring+tile+w2+ids+links+vhub+one+group+union+fine": {
+   "args": 480,
+   "args_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "bounded": false,
+   "cbs": 496,
+   "chips": [
+    68800,
+    68800,
+    68800,
+    68800
+   ],
+   "code": 67568,
+   "code_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "common": 0,
+   "sems": 256,
+   "top_cb": 30,
+   "top_sem": 15,
+   "total": 68800
+  },
+  "s4+fused+lean+sender+ring+tile+w2+ids+links+vhub+one+group+union+h1": {
+   "args": 480,
+   "args_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "bounded": false,
+   "cbs": 496,
+   "chips": [
+    67360,
+    67360,
+    67360,
+    67360
+   ],
+   "code": 66128,
+   "code_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "common": 0,
+   "sems": 256,
+   "top_cb": 30,
+   "top_sem": 15,
+   "total": 67360
+  },
+  "s4+fused+lean+sender+ring+tile+w2+ids+links+vhub+one+group+union+h1+fine": {
+   "args": 480,
+   "args_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "bounded": false,
+   "cbs": 496,
+   "chips": [
+    69360,
+    69360,
+    69360,
+    69360
+   ],
+   "code": 68128,
+   "code_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "common": 0,
+   "sems": 256,
+   "top_cb": 30,
+   "top_sem": 15,
+   "total": 69360
+  },
+  "s4+fused+lean+sender+ring+tile+w2+ids+links+vhub+one+group+union+h1+rebase": {
+   "args": 480,
+   "args_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "bounded": false,
+   "cbs": 496,
+   "chips": [
+    67344,
+    67344,
+    67344,
+    67344
+   ],
+   "code": 66112,
+   "code_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "common": 0,
+   "sems": 256,
+   "top_cb": 30,
+   "top_sem": 15,
+   "total": 67344
+  },
+  "s4+fused+lean+sender+ring+tile+w2+ids+links+vhub+one+group+union+h1+rebase+fine": {
+   "args": 480,
+   "args_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "bounded": false,
+   "cbs": 496,
+   "chips": [
+    69344,
+    69344,
+    69344,
+    69344
+   ],
+   "code": 68112,
+   "code_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "common": 0,
+   "sems": 256,
+   "top_cb": 30,
+   "top_sem": 15,
+   "total": 69344
+  },
+  "s4+fused+lean+sender+ring+tile+w2+ids+links+vhub+one+group+union+rebase": {
+   "args": 480,
+   "args_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "bounded": false,
+   "cbs": 496,
+   "chips": [
+    66784,
+    66784,
+    66784,
+    66784
+   ],
+   "code": 65552,
+   "code_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "common": 0,
+   "sems": 256,
+   "top_cb": 30,
+   "top_sem": 15,
+   "total": 66784
+  },
+  "s4+fused+lean+sender+ring+tile+w2+ids+links+vhub+one+group+union+rebase+fine": {
+   "args": 480,
+   "args_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "bounded": false,
+   "cbs": 496,
+   "chips": [
+    68784,
+    68784,
+    68784,
+    68784
+   ],
+   "code": 67552,
+   "code_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "common": 0,
+   "sems": 256,
+   "top_cb": 30,
+   "top_sem": 15,
+   "total": 68784
+  },
+  "s4+fused+lean+sender+ring+tile+w2+ids+links+vhub+one+group+union+x4": {
+   "args": 480,
+   "args_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "bounded": false,
+   "cbs": 496,
+   "chips": [
+    66896,
+    66896,
+    66896,
+    66896
+   ],
+   "code": 65664,
+   "code_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "common": 0,
+   "sems": 256,
+   "top_cb": 30,
+   "top_sem": 15,
+   "total": 66896
+  },
+  "s4+fused+lean+sender+ring+tile+w2+ids+links+vhub+one+group+union+x4+fine": {
+   "args": 480,
+   "args_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "bounded": false,
+   "cbs": 496,
+   "chips": [
+    68912,
+    68912,
+    68912,
+    68912
+   ],
+   "code": 67680,
+   "code_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "common": 0,
+   "sems": 256,
+   "top_cb": 30,
+   "top_sem": 15,
+   "total": 68912
+  },
+  "s4+fused+lean+sender+ring+tile+w2+ids+links+vhub+one+group+union+x4+h1": {
+   "args": 480,
+   "args_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "bounded": false,
+   "cbs": 496,
+   "chips": [
+    67472,
+    67472,
+    67472,
+    67472
+   ],
+   "code": 66240,
+   "code_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "common": 0,
+   "sems": 256,
+   "top_cb": 30,
+   "top_sem": 15,
+   "total": 67472
+  },
+  "s4+fused+lean+sender+ring+tile+w2+ids+links+vhub+one+group+union+x4+h1+fine": {
+   "args": 480,
+   "args_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "bounded": false,
+   "cbs": 496,
+   "chips": [
+    69472,
+    69472,
+    69472,
+    69472
+   ],
+   "code": 68240,
+   "code_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "common": 0,
+   "sems": 256,
+   "top_cb": 30,
+   "top_sem": 15,
+   "total": 69472
+  },
+  "s4+fused+lean+sender+ring+tile+w2+ids+links+vhub+one+group+union+x4+h1+rebase": {
+   "args": 480,
+   "args_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "bounded": false,
+   "cbs": 496,
+   "chips": [
+    67472,
+    67472,
+    67472,
+    67472
+   ],
+   "code": 66240,
+   "code_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "common": 0,
+   "sems": 256,
+   "top_cb": 30,
+   "top_sem": 15,
+   "total": 67472
+  },
+  "s4+fused+lean+sender+ring+tile+w2+ids+links+vhub+one+group+union+x4+h1+rebase+fine": {
+   "args": 480,
+   "args_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "bounded": false,
+   "cbs": 496,
+   "chips": [
+    69456,
+    69456,
+    69456,
+    69456
+   ],
+   "code": 68224,
+   "code_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "common": 0,
+   "sems": 256,
+   "top_cb": 30,
+   "top_sem": 15,
+   "total": 69456
+  },
+  "s4+fused+lean+sender+ring+tile+w2+ids+links+vhub+one+group+union+x4+rebase": {
+   "args": 480,
+   "args_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "bounded": false,
+   "cbs": 496,
+   "chips": [
+    66896,
+    66896,
+    66896,
+    66896
+   ],
+   "code": 65664,
+   "code_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "common": 0,
+   "sems": 256,
+   "top_cb": 30,
+   "top_sem": 15,
+   "total": 66896
+  },
+  "s4+fused+lean+sender+ring+tile+w2+ids+links+vhub+one+group+union+x4+rebase+fine": {
+   "args": 480,
+   "args_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "bounded": false,
+   "cbs": 496,
+   "chips": [
+    68896,
+    68896,
+    68896,
+    68896
+   ],
+   "code": 67664,
+   "code_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "common": 0,
+   "sems": 256,
+   "top_cb": 30,
+   "top_sem": 15,
+   "total": 68896
+  },
+  "s4+fused+lean+sender+ring+tile+w2+ids+links+vhub+one+group+x4": {
+   "args": 480,
+   "args_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "bounded": false,
+   "cbs": 496,
+   "chips": [
+    67488,
+    67488,
+    67488,
+    67488
+   ],
+   "code": 66256,
+   "code_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "common": 0,
+   "sems": 256,
+   "top_cb": 30,
+   "top_sem": 15,
+   "total": 67488
+  },
+  "s4+fused+lean+sender+ring+tile+w2+ids+links+vhub+one+group+x4+fine": {
+   "args": 480,
+   "args_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "bounded": false,
+   "cbs": 496,
+   "chips": [
+    69424,
+    69424,
+    69424,
+    69424
+   ],
+   "code": 68192,
+   "code_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "common": 0,
+   "sems": 256,
+   "top_cb": 30,
+   "top_sem": 15,
+   "total": 69424
+  },
+  "s4+fused+lean+sender+ring+tile+w2+ids+links+vhub+one+group+x4+h1": {
+   "args": 480,
+   "args_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "bounded": false,
+   "cbs": 496,
+   "chips": [
+    68016,
+    68016,
+    68016,
+    68016
+   ],
+   "code": 66784,
+   "code_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "common": 0,
+   "sems": 256,
+   "top_cb": 30,
+   "top_sem": 15,
+   "total": 68016
+  },
+  "s4+fused+lean+sender+ring+tile+w2+ids+links+vhub+one+group+x4+h1+fine": {
+   "args": 480,
+   "args_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "bounded": false,
+   "cbs": 496,
+   "chips": [
+    69936,
+    69936,
+    69936,
+    69936
+   ],
+   "code": 68704,
+   "code_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "common": 0,
+   "sems": 256,
+   "top_cb": 30,
+   "top_sem": 15,
+   "total": 69936
+  },
+  "s4+fused+lean+sender+ring+tile+w2+ids+links+vhub+one+group+x4+h1+rebase": {
+   "args": 480,
+   "args_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "bounded": false,
+   "cbs": 496,
+   "chips": [
+    68000,
+    68000,
+    68000,
+    68000
+   ],
+   "code": 66768,
+   "code_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "common": 0,
+   "sems": 256,
+   "top_cb": 30,
+   "top_sem": 15,
+   "total": 68000
+  },
+  "s4+fused+lean+sender+ring+tile+w2+ids+links+vhub+one+group+x4+h1+rebase+fine": {
+   "args": 480,
+   "args_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "bounded": false,
+   "cbs": 496,
+   "chips": [
+    69904,
+    69904,
+    69904,
+    69904
+   ],
+   "code": 68672,
+   "code_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "common": 0,
+   "sems": 256,
+   "top_cb": 30,
+   "top_sem": 15,
+   "total": 69904
+  },
+  "s4+fused+lean+sender+ring+tile+w2+ids+links+vhub+one+group+x4+rebase": {
+   "args": 480,
+   "args_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "bounded": false,
+   "cbs": 496,
+   "chips": [
+    67472,
+    67472,
+    67472,
+    67472
+   ],
+   "code": 66240,
+   "code_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "common": 0,
+   "sems": 256,
+   "top_cb": 30,
+   "top_sem": 15,
+   "total": 67472
+  },
+  "s4+fused+lean+sender+ring+tile+w2+ids+links+vhub+one+group+x4+rebase+fine": {
+   "args": 480,
+   "args_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "bounded": false,
+   "cbs": 496,
+   "chips": [
+    69424,
+    69424,
+    69424,
+    69424
+   ],
+   "code": 68192,
+   "code_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "common": 0,
+   "sems": 256,
+   "top_cb": 30,
+   "top_sem": 15,
+   "total": 69424
+  },
+  "s4+fused+lean+sender+ring+tile+w2+ids+links+vhub+one+h1": {
+   "args": 480,
+   "args_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "bounded": false,
+   "cbs": 496,
+   "chips": [
+    67280,
+    67280,
+    67280,
+    67280
+   ],
+   "code": 66048,
+   "code_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "common": 0,
+   "sems": 256,
+   "top_cb": 30,
+   "top_sem": 15,
+   "total": 67280
+  },
+  "s4+fused+lean+sender+ring+tile+w2+ids+links+vhub+one+h1+fine": {
+   "args": 480,
+   "args_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "bounded": false,
+   "cbs": 496,
+   "chips": [
+    69536,
+    69536,
+    69536,
+    69536
+   ],
+   "code": 68304,
+   "code_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "common": 0,
+   "sems": 256,
+   "top_cb": 30,
+   "top_sem": 15,
+   "total": 69536
+  },
+  "s4+fused+lean+sender+ring+tile+w2+ids+links+vhub+one+h1+rebase": {
+   "args": 480,
+   "args_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "bounded": false,
+   "cbs": 496,
+   "chips": [
+    67264,
+    67264,
+    67264,
+    67264
+   ],
+   "code": 66032,
+   "code_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "common": 0,
+   "sems": 256,
+   "top_cb": 30,
+   "top_sem": 15,
+   "total": 67264
+  },
+  "s4+fused+lean+sender+ring+tile+w2+ids+links+vhub+one+h1+rebase+fine": {
+   "args": 480,
+   "args_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "bounded": false,
+   "cbs": 496,
+   "chips": [
+    69520,
+    69520,
+    69520,
+    69520
+   ],
+   "code": 68288,
+   "code_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "common": 0,
+   "sems": 256,
+   "top_cb": 30,
+   "top_sem": 15,
+   "total": 69520
+  },
+  "s4+fused+lean+sender+ring+tile+w2+ids+links+vhub+one+join": {
+   "args": 480,
+   "args_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "bounded": false,
+   "cbs": 496,
+   "chips": [
+    66800,
+    66800,
+    66800,
+    66800
+   ],
+   "code": 65568,
+   "code_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "common": 0,
+   "sems": 256,
+   "top_cb": 30,
+   "top_sem": 15,
+   "total": 66800
+  },
+  "s4+fused+lean+sender+ring+tile+w2+ids+links+vhub+one+join+fine": {
+   "args": 480,
+   "args_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "bounded": false,
+   "cbs": 496,
+   "chips": [
+    69024,
+    69024,
+    69024,
+    69024
+   ],
+   "code": 67792,
+   "code_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "common": 0,
+   "sems": 256,
+   "top_cb": 30,
+   "top_sem": 15,
+   "total": 69024
+  },
+  "s4+fused+lean+sender+ring+tile+w2+ids+links+vhub+one+join+h1": {
+   "args": 480,
+   "args_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "bounded": false,
+   "cbs": 496,
+   "chips": [
+    67328,
+    67328,
+    67328,
+    67328
+   ],
+   "code": 66096,
+   "code_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "common": 0,
+   "sems": 256,
+   "top_cb": 30,
+   "top_sem": 15,
+   "total": 67328
+  },
+  "s4+fused+lean+sender+ring+tile+w2+ids+links+vhub+one+join+h1+fine": {
+   "args": 480,
+   "args_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "bounded": false,
+   "cbs": 496,
+   "chips": [
+    69584,
+    69584,
+    69584,
+    69584
+   ],
+   "code": 68352,
+   "code_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "common": 0,
+   "sems": 256,
+   "top_cb": 30,
+   "top_sem": 15,
+   "total": 69584
+  },
+  "s4+fused+lean+sender+ring+tile+w2+ids+links+vhub+one+join+h1+rebase": {
+   "args": 480,
+   "args_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "bounded": false,
+   "cbs": 496,
+   "chips": [
+    67312,
+    67312,
+    67312,
+    67312
+   ],
+   "code": 66080,
+   "code_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "common": 0,
+   "sems": 256,
+   "top_cb": 30,
+   "top_sem": 15,
+   "total": 67312
+  },
+  "s4+fused+lean+sender+ring+tile+w2+ids+links+vhub+one+join+h1+rebase+fine": {
+   "args": 480,
+   "args_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "bounded": false,
+   "cbs": 496,
+   "chips": [
+    69568,
+    69568,
+    69568,
+    69568
+   ],
+   "code": 68336,
+   "code_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "common": 0,
+   "sems": 256,
+   "top_cb": 30,
+   "top_sem": 15,
+   "total": 69568
+  },
+  "s4+fused+lean+sender+ring+tile+w2+ids+links+vhub+one+join+link": {
+   "args": 480,
+   "args_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "bounded": false,
+   "cbs": 496,
+   "chips": [
+    66640,
+    66640,
+    66640,
+    66640
+   ],
+   "code": 65408,
+   "code_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "common": 0,
+   "sems": 256,
+   "top_cb": 30,
+   "top_sem": 15,
+   "total": 66640
+  },
+  "s4+fused+lean+sender+ring+tile+w2+ids+links+vhub+one+join+link+fine": {
+   "args": 480,
+   "args_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "bounded": false,
+   "cbs": 496,
+   "chips": [
+    68944,
+    68944,
+    68944,
+    68944
+   ],
+   "code": 67712,
+   "code_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "common": 0,
+   "sems": 256,
+   "top_cb": 30,
+   "top_sem": 15,
+   "total": 68944
+  },
+  "s4+fused+lean+sender+ring+tile+w2+ids+links+vhub+one+join+link+h1": {
+   "args": 480,
+   "args_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "bounded": false,
+   "cbs": 496,
+   "chips": [
+    67136,
+    67136,
+    67136,
+    67136
+   ],
+   "code": 65904,
+   "code_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "common": 0,
+   "sems": 256,
+   "top_cb": 30,
+   "top_sem": 15,
+   "total": 67136
+  },
+  "s4+fused+lean+sender+ring+tile+w2+ids+links+vhub+one+join+link+h1+fine": {
+   "args": 480,
+   "args_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "bounded": false,
+   "cbs": 496,
+   "chips": [
+    69424,
+    69424,
+    69424,
+    69424
+   ],
+   "code": 68192,
+   "code_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "common": 0,
+   "sems": 256,
+   "top_cb": 30,
+   "top_sem": 15,
+   "total": 69424
+  },
+  "s4+fused+lean+sender+ring+tile+w2+ids+links+vhub+one+join+link+h1+rebase": {
+   "args": 480,
+   "args_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "bounded": false,
+   "cbs": 496,
+   "chips": [
+    67120,
+    67120,
+    67120,
+    67120
+   ],
+   "code": 65888,
+   "code_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "common": 0,
+   "sems": 256,
+   "top_cb": 30,
+   "top_sem": 15,
+   "total": 67120
+  },
+  "s4+fused+lean+sender+ring+tile+w2+ids+links+vhub+one+join+link+h1+rebase+fine": {
+   "args": 480,
+   "args_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "bounded": false,
+   "cbs": 496,
+   "chips": [
+    69424,
+    69424,
+    69424,
+    69424
+   ],
+   "code": 68192,
+   "code_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "common": 0,
+   "sems": 256,
+   "top_cb": 30,
+   "top_sem": 15,
+   "total": 69424
+  },
+  "s4+fused+lean+sender+ring+tile+w2+ids+links+vhub+one+join+link+rebase": {
+   "args": 480,
+   "args_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "bounded": false,
+   "cbs": 496,
+   "chips": [
+    66624,
+    66624,
+    66624,
+    66624
+   ],
+   "code": 65392,
+   "code_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "common": 0,
+   "sems": 256,
+   "top_cb": 30,
+   "top_sem": 15,
+   "total": 66624
+  },
+  "s4+fused+lean+sender+ring+tile+w2+ids+links+vhub+one+join+link+rebase+fine": {
+   "args": 480,
+   "args_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "bounded": false,
+   "cbs": 496,
+   "chips": [
+    68912,
+    68912,
+    68912,
+    68912
+   ],
+   "code": 67680,
+   "code_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "common": 0,
+   "sems": 256,
+   "top_cb": 30,
+   "top_sem": 15,
+   "total": 68912
+  },
+  "s4+fused+lean+sender+ring+tile+w2+ids+links+vhub+one+join+link+two": {
+   "args": 480,
+   "args_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "bounded": false,
+   "cbs": 496,
+   "chips": [
+    69360,
+    69360,
+    69360,
+    69360
+   ],
+   "code": 68128,
+   "code_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "common": 0,
+   "sems": 256,
+   "top_cb": 30,
+   "top_sem": 15,
+   "total": 69360
+  },
+  "s4+fused+lean+sender+ring+tile+w2+ids+links+vhub+one+join+link+two+h1": {
+   "args": 480,
+   "args_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "bounded": false,
+   "cbs": 496,
+   "chips": [
+    69904,
+    69904,
+    69904,
+    69904
+   ],
+   "code": 68672,
+   "code_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "common": 0,
+   "sems": 256,
+   "top_cb": 30,
+   "top_sem": 15,
+   "total": 69904
+  },
+  "s4+fused+lean+sender+ring+tile+w2+ids+links+vhub+one+join+link+two+h1+rebase": {
+   "args": 480,
+   "args_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "bounded": false,
+   "cbs": 496,
+   "chips": [
+    69888,
+    69888,
+    69888,
+    69888
+   ],
+   "code": 68656,
+   "code_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "common": 0,
+   "sems": 256,
+   "top_cb": 30,
+   "top_sem": 15,
+   "total": 69888
+  },
+  "s4+fused+lean+sender+ring+tile+w2+ids+links+vhub+one+join+link+two+rebase": {
+   "args": 480,
+   "args_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "bounded": false,
+   "cbs": 496,
+   "chips": [
+    69344,
+    69344,
+    69344,
+    69344
+   ],
+   "code": 68112,
+   "code_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "common": 0,
+   "sems": 256,
+   "top_cb": 30,
+   "top_sem": 15,
+   "total": 69344
+  },
+  "s4+fused+lean+sender+ring+tile+w2+ids+links+vhub+one+join+link+two+union": {
+   "args": 480,
+   "args_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "bounded": false,
+   "cbs": 496,
+   "chips": [
+    68608,
+    68608,
+    68608,
+    68608
+   ],
+   "code": 67376,
+   "code_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "common": 0,
+   "sems": 256,
+   "top_cb": 30,
+   "top_sem": 15,
+   "total": 68608
+  },
+  "s4+fused+lean+sender+ring+tile+w2+ids+links+vhub+one+join+link+two+union+h1": {
+   "args": 480,
+   "args_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "bounded": false,
+   "cbs": 496,
+   "chips": [
+    69280,
+    69280,
+    69280,
+    69280
+   ],
+   "code": 68048,
+   "code_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "common": 0,
+   "sems": 256,
+   "top_cb": 30,
+   "top_sem": 15,
+   "total": 69280
+  },
+  "s4+fused+lean+sender+ring+tile+w2+ids+links+vhub+one+join+link+two+union+h1+rebase": {
+   "args": 480,
+   "args_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "bounded": false,
+   "cbs": 496,
+   "chips": [
+    69264,
+    69264,
+    69264,
+    69264
+   ],
+   "code": 68032,
+   "code_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "common": 0,
+   "sems": 256,
+   "top_cb": 30,
+   "top_sem": 15,
+   "total": 69264
+  },
+  "s4+fused+lean+sender+ring+tile+w2+ids+links+vhub+one+join+link+two+union+rebase": {
+   "args": 480,
+   "args_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "bounded": false,
+   "cbs": 496,
+   "chips": [
+    68608,
+    68608,
+    68608,
+    68608
+   ],
+   "code": 67376,
+   "code_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "common": 0,
+   "sems": 256,
+   "top_cb": 30,
+   "top_sem": 15,
+   "total": 68608
+  },
+  "s4+fused+lean+sender+ring+tile+w2+ids+links+vhub+one+join+link+two+union+x4": {
+   "args": 480,
+   "args_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "bounded": false,
+   "cbs": 496,
+   "chips": [
+    68720,
+    68720,
+    68720,
+    68720
+   ],
+   "code": 67488,
+   "code_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "common": 0,
+   "sems": 256,
+   "top_cb": 30,
+   "top_sem": 15,
+   "total": 68720
+  },
+  "s4+fused+lean+sender+ring+tile+w2+ids+links+vhub+one+join+link+two+union+x4+h1": {
+   "args": 480,
+   "args_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "bounded": false,
+   "cbs": 496,
+   "chips": [
+    69392,
+    69392,
+    69392,
+    69392
+   ],
+   "code": 68160,
+   "code_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "common": 0,
+   "sems": 256,
+   "top_cb": 30,
+   "top_sem": 15,
+   "total": 69392
+  },
+  "s4+fused+lean+sender+ring+tile+w2+ids+links+vhub+one+join+link+two+union+x4+h1+rebase": {
+   "args": 480,
+   "args_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "bounded": false,
+   "cbs": 496,
+   "chips": [
+    69376,
+    69376,
+    69376,
+    69376
+   ],
+   "code": 68144,
+   "code_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "common": 0,
+   "sems": 256,
+   "top_cb": 30,
+   "top_sem": 15,
+   "total": 69376
+  },
+  "s4+fused+lean+sender+ring+tile+w2+ids+links+vhub+one+join+link+two+union+x4+rebase": {
+   "args": 480,
+   "args_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "bounded": false,
+   "cbs": 496,
+   "chips": [
+    68704,
+    68704,
+    68704,
+    68704
+   ],
+   "code": 67472,
+   "code_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "common": 0,
+   "sems": 256,
+   "top_cb": 30,
+   "top_sem": 15,
+   "total": 68704
+  },
+  "s4+fused+lean+sender+ring+tile+w2+ids+links+vhub+one+join+link+two+x4": {
+   "args": 480,
+   "args_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "bounded": false,
+   "cbs": 496,
+   "chips": [
+    69472,
+    69472,
+    69472,
+    69472
+   ],
+   "code": 68240,
+   "code_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "common": 0,
+   "sems": 256,
+   "top_cb": 30,
+   "top_sem": 15,
+   "total": 69472
+  },
+  "s4+fused+lean+sender+ring+tile+w2+ids+links+vhub+one+join+link+two+x4+h1": {
+   "args": 480,
+   "args_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "bounded": false,
+   "cbs": 496,
+   "chips": [
+    70000,
+    70000,
+    70000,
+    70000
+   ],
+   "code": 68768,
+   "code_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "common": 0,
+   "sems": 256,
+   "top_cb": 30,
+   "top_sem": 15,
+   "total": 70000
+  },
+  "s4+fused+lean+sender+ring+tile+w2+ids+links+vhub+one+join+link+two+x4+h1+rebase": {
+   "args": 480,
+   "args_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "bounded": false,
+   "cbs": 496,
+   "chips": [
+    70000,
+    70000,
+    70000,
+    70000
+   ],
+   "code": 68768,
+   "code_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "common": 0,
+   "sems": 256,
+   "top_cb": 30,
+   "top_sem": 15,
+   "total": 70000
+  },
+  "s4+fused+lean+sender+ring+tile+w2+ids+links+vhub+one+join+link+two+x4+rebase": {
+   "args": 480,
+   "args_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "bounded": false,
+   "cbs": 496,
+   "chips": [
+    69456,
+    69456,
+    69456,
+    69456
+   ],
+   "code": 68224,
+   "code_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "common": 0,
+   "sems": 256,
+   "top_cb": 30,
+   "top_sem": 15,
+   "total": 69456
+  },
+  "s4+fused+lean+sender+ring+tile+w2+ids+links+vhub+one+join+link+union": {
+   "args": 480,
+   "args_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "bounded": false,
+   "cbs": 496,
+   "chips": [
+    65888,
+    65888,
+    65888,
+    65888
+   ],
+   "code": 64656,
+   "code_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "common": 0,
+   "sems": 256,
+   "top_cb": 30,
+   "top_sem": 15,
+   "total": 65888
+  },
+  "s4+fused+lean+sender+ring+tile+w2+ids+links+vhub+one+join+link+union+fine": {
+   "args": 480,
+   "args_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "bounded": false,
+   "cbs": 496,
+   "chips": [
+    68352,
+    68352,
+    68352,
+    68352
+   ],
+   "code": 67120,
+   "code_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "common": 0,
+   "sems": 256,
+   "top_cb": 30,
+   "top_sem": 15,
+   "total": 68352
+  },
+  "s4+fused+lean+sender+ring+tile+w2+ids+links+vhub+one+join+link+union+h1": {
+   "args": 480,
+   "args_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "bounded": false,
+   "cbs": 496,
+   "chips": [
+    66512,
+    66512,
+    66512,
+    66512
+   ],
+   "code": 65280,
+   "code_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "common": 0,
+   "sems": 256,
+   "top_cb": 30,
+   "top_sem": 15,
+   "total": 66512
+  },
+  "s4+fused+lean+sender+ring+tile+w2+ids+links+vhub+one+join+link+union+h1+fine": {
+   "args": 480,
+   "args_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "bounded": false,
+   "cbs": 496,
+   "chips": [
+    68912,
+    68912,
+    68912,
+    68912
+   ],
+   "code": 67680,
+   "code_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "common": 0,
+   "sems": 256,
+   "top_cb": 30,
+   "top_sem": 15,
+   "total": 68912
+  },
+  "s4+fused+lean+sender+ring+tile+w2+ids+links+vhub+one+join+link+union+h1+rebase": {
+   "args": 480,
+   "args_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "bounded": false,
+   "cbs": 496,
+   "chips": [
+    66512,
+    66512,
+    66512,
+    66512
+   ],
+   "code": 65280,
+   "code_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "common": 0,
+   "sems": 256,
+   "top_cb": 30,
+   "top_sem": 15,
+   "total": 66512
+  },
+  "s4+fused+lean+sender+ring+tile+w2+ids+links+vhub+one+join+link+union+h1+rebase+fine": {
+   "args": 480,
+   "args_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "bounded": false,
+   "cbs": 496,
+   "chips": [
+    68896,
+    68896,
+    68896,
+    68896
+   ],
+   "code": 67664,
+   "code_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "common": 0,
+   "sems": 256,
+   "top_cb": 30,
+   "top_sem": 15,
+   "total": 68896
+  },
+  "s4+fused+lean+sender+ring+tile+w2+ids+links+vhub+one+join+link+union+rebase": {
+   "args": 480,
+   "args_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "bounded": false,
+   "cbs": 496,
+   "chips": [
+    65872,
+    65872,
+    65872,
+    65872
+   ],
+   "code": 64640,
+   "code_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "common": 0,
+   "sems": 256,
+   "top_cb": 30,
+   "top_sem": 15,
+   "total": 65872
+  },
+  "s4+fused+lean+sender+ring+tile+w2+ids+links+vhub+one+join+link+union+rebase+fine": {
+   "args": 480,
+   "args_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "bounded": false,
+   "cbs": 496,
+   "chips": [
+    68336,
+    68336,
+    68336,
+    68336
+   ],
+   "code": 67104,
+   "code_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "common": 0,
+   "sems": 256,
+   "top_cb": 30,
+   "top_sem": 15,
+   "total": 68336
+  },
+  "s4+fused+lean+sender+ring+tile+w2+ids+links+vhub+one+join+link+union+x4": {
+   "args": 480,
+   "args_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "bounded": false,
+   "cbs": 496,
+   "chips": [
+    66000,
+    66000,
+    66000,
+    66000
+   ],
+   "code": 64768,
+   "code_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "common": 0,
+   "sems": 256,
+   "top_cb": 30,
+   "top_sem": 15,
+   "total": 66000
+  },
+  "s4+fused+lean+sender+ring+tile+w2+ids+links+vhub+one+join+link+union+x4+fine": {
+   "args": 480,
+   "args_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "bounded": false,
+   "cbs": 496,
+   "chips": [
+    68464,
+    68464,
+    68464,
+    68464
+   ],
+   "code": 67232,
+   "code_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "common": 0,
+   "sems": 256,
+   "top_cb": 30,
+   "top_sem": 15,
+   "total": 68464
+  },
+  "s4+fused+lean+sender+ring+tile+w2+ids+links+vhub+one+join+link+union+x4+h1": {
+   "args": 480,
+   "args_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "bounded": false,
+   "cbs": 496,
+   "chips": [
+    66624,
+    66624,
+    66624,
+    66624
+   ],
+   "code": 65392,
+   "code_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "common": 0,
+   "sems": 256,
+   "top_cb": 30,
+   "top_sem": 15,
+   "total": 66624
+  },
+  "s4+fused+lean+sender+ring+tile+w2+ids+links+vhub+one+join+link+union+x4+h1+fine": {
+   "args": 480,
+   "args_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "bounded": false,
+   "cbs": 496,
+   "chips": [
+    69024,
+    69024,
+    69024,
+    69024
+   ],
+   "code": 67792,
+   "code_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "common": 0,
+   "sems": 256,
+   "top_cb": 30,
+   "top_sem": 15,
+   "total": 69024
+  },
+  "s4+fused+lean+sender+ring+tile+w2+ids+links+vhub+one+join+link+union+x4+h1+rebase": {
+   "args": 480,
+   "args_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "bounded": false,
+   "cbs": 496,
+   "chips": [
+    66608,
+    66608,
+    66608,
+    66608
+   ],
+   "code": 65376,
+   "code_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "common": 0,
+   "sems": 256,
+   "top_cb": 30,
+   "top_sem": 15,
+   "total": 66608
+  },
+  "s4+fused+lean+sender+ring+tile+w2+ids+links+vhub+one+join+link+union+x4+h1+rebase+fine": {
+   "args": 480,
+   "args_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "bounded": false,
+   "cbs": 496,
+   "chips": [
+    69008,
+    69008,
+    69008,
+    69008
+   ],
+   "code": 67776,
+   "code_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "common": 0,
+   "sems": 256,
+   "top_cb": 30,
+   "top_sem": 15,
+   "total": 69008
+  },
+  "s4+fused+lean+sender+ring+tile+w2+ids+links+vhub+one+join+link+union+x4+rebase": {
+   "args": 480,
+   "args_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "bounded": false,
+   "cbs": 496,
+   "chips": [
+    65984,
+    65984,
+    65984,
+    65984
+   ],
+   "code": 64752,
+   "code_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "common": 0,
+   "sems": 256,
+   "top_cb": 30,
+   "top_sem": 15,
+   "total": 65984
+  },
+  "s4+fused+lean+sender+ring+tile+w2+ids+links+vhub+one+join+link+union+x4+rebase+fine": {
+   "args": 480,
+   "args_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "bounded": false,
+   "cbs": 496,
+   "chips": [
+    68448,
+    68448,
+    68448,
+    68448
+   ],
+   "code": 67216,
+   "code_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "common": 0,
+   "sems": 256,
+   "top_cb": 30,
+   "top_sem": 15,
+   "total": 68448
+  },
+  "s4+fused+lean+sender+ring+tile+w2+ids+links+vhub+one+join+link+x4": {
+   "args": 480,
+   "args_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "bounded": false,
+   "cbs": 496,
+   "chips": [
+    66752,
+    66752,
+    66752,
+    66752
+   ],
+   "code": 65520,
+   "code_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "common": 0,
+   "sems": 256,
+   "top_cb": 30,
+   "top_sem": 15,
+   "total": 66752
+  },
+  "s4+fused+lean+sender+ring+tile+w2+ids+links+vhub+one+join+link+x4+fine": {
+   "args": 480,
+   "args_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "bounded": false,
+   "cbs": 496,
+   "chips": [
+    69056,
+    69056,
+    69056,
+    69056
+   ],
+   "code": 67824,
+   "code_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "common": 0,
+   "sems": 256,
+   "top_cb": 30,
+   "top_sem": 15,
+   "total": 69056
+  },
+  "s4+fused+lean+sender+ring+tile+w2+ids+links+vhub+one+join+link+x4+h1": {
+   "args": 480,
+   "args_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "bounded": false,
+   "cbs": 496,
+   "chips": [
+    67248,
+    67248,
+    67248,
+    67248
+   ],
+   "code": 66016,
+   "code_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "common": 0,
+   "sems": 256,
+   "top_cb": 30,
+   "top_sem": 15,
+   "total": 67248
+  },
+  "s4+fused+lean+sender+ring+tile+w2+ids+links+vhub+one+join+link+x4+h1+fine": {
+   "args": 480,
+   "args_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "bounded": false,
+   "cbs": 496,
+   "chips": [
+    69536,
+    69536,
+    69536,
+    69536
+   ],
+   "code": 68304,
+   "code_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "common": 0,
+   "sems": 256,
+   "top_cb": 30,
+   "top_sem": 15,
+   "total": 69536
+  },
+  "s4+fused+lean+sender+ring+tile+w2+ids+links+vhub+one+join+link+x4+h1+rebase": {
+   "args": 480,
+   "args_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "bounded": false,
+   "cbs": 496,
+   "chips": [
+    67232,
+    67232,
+    67232,
+    67232
+   ],
+   "code": 66000,
+   "code_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "common": 0,
+   "sems": 256,
+   "top_cb": 30,
+   "top_sem": 15,
+   "total": 67232
+  },
+  "s4+fused+lean+sender+ring+tile+w2+ids+links+vhub+one+join+link+x4+h1+rebase+fine": {
+   "args": 480,
+   "args_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "bounded": false,
+   "cbs": 496,
+   "chips": [
+    69520,
+    69520,
+    69520,
+    69520
+   ],
+   "code": 68288,
+   "code_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "common": 0,
+   "sems": 256,
+   "top_cb": 30,
+   "top_sem": 15,
+   "total": 69520
+  },
+  "s4+fused+lean+sender+ring+tile+w2+ids+links+vhub+one+join+link+x4+rebase": {
+   "args": 480,
+   "args_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "bounded": false,
+   "cbs": 496,
+   "chips": [
+    66736,
+    66736,
+    66736,
+    66736
+   ],
+   "code": 65504,
+   "code_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "common": 0,
+   "sems": 256,
+   "top_cb": 30,
+   "top_sem": 15,
+   "total": 66736
+  },
+  "s4+fused+lean+sender+ring+tile+w2+ids+links+vhub+one+join+link+x4+rebase+fine": {
+   "args": 480,
+   "args_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "bounded": false,
+   "cbs": 496,
+   "chips": [
+    69040,
+    69040,
+    69040,
+    69040
+   ],
+   "code": 67808,
+   "code_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "common": 0,
+   "sems": 256,
+   "top_cb": 30,
+   "top_sem": 15,
+   "total": 69040
+  },
+  "s4+fused+lean+sender+ring+tile+w2+ids+links+vhub+one+join+rebase": {
+   "args": 480,
+   "args_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "bounded": false,
+   "cbs": 496,
+   "chips": [
+    66784,
+    66784,
+    66784,
+    66784
+   ],
+   "code": 65552,
+   "code_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "common": 0,
+   "sems": 256,
+   "top_cb": 30,
+   "top_sem": 15,
+   "total": 66784
+  },
+  "s4+fused+lean+sender+ring+tile+w2+ids+links+vhub+one+join+rebase+fine": {
+   "args": 480,
+   "args_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "bounded": false,
+   "cbs": 496,
+   "chips": [
+    69024,
+    69024,
+    69024,
+    69024
+   ],
+   "code": 67792,
+   "code_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "common": 0,
+   "sems": 256,
+   "top_cb": 30,
+   "top_sem": 15,
+   "total": 69024
+  },
+  "s4+fused+lean+sender+ring+tile+w2+ids+links+vhub+one+join+union": {
+   "args": 480,
+   "args_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "bounded": false,
+   "cbs": 496,
+   "chips": [
+    66048,
+    66048,
+    66048,
+    66048
+   ],
+   "code": 64816,
+   "code_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "common": 0,
+   "sems": 256,
+   "top_cb": 30,
+   "top_sem": 15,
+   "total": 66048
+  },
+  "s4+fused+lean+sender+ring+tile+w2+ids+links+vhub+one+join+union+fine": {
+   "args": 480,
+   "args_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "bounded": false,
+   "cbs": 496,
+   "chips": [
+    68464,
+    68464,
+    68464,
+    68464
+   ],
+   "code": 67232,
+   "code_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "common": 0,
+   "sems": 256,
+   "top_cb": 30,
+   "top_sem": 15,
+   "total": 68464
+  },
+  "s4+fused+lean+sender+ring+tile+w2+ids+links+vhub+one+join+union+h1": {
+   "args": 480,
+   "args_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "bounded": false,
+   "cbs": 496,
+   "chips": [
+    66720,
+    66720,
+    66720,
+    66720
+   ],
+   "code": 65488,
+   "code_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "common": 0,
+   "sems": 256,
+   "top_cb": 30,
+   "top_sem": 15,
+   "total": 66720
+  },
+  "s4+fused+lean+sender+ring+tile+w2+ids+links+vhub+one+join+union+h1+fine": {
+   "args": 480,
+   "args_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "bounded": false,
+   "cbs": 496,
+   "chips": [
+    69088,
+    69088,
+    69088,
+    69088
+   ],
+   "code": 67856,
+   "code_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "common": 0,
+   "sems": 256,
+   "top_cb": 30,
+   "top_sem": 15,
+   "total": 69088
+  },
+  "s4+fused+lean+sender+ring+tile+w2+ids+links+vhub+one+join+union+h1+rebase": {
+   "args": 480,
+   "args_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "bounded": false,
+   "cbs": 496,
+   "chips": [
+    66704,
+    66704,
+    66704,
+    66704
+   ],
+   "code": 65472,
+   "code_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "common": 0,
+   "sems": 256,
+   "top_cb": 30,
+   "top_sem": 15,
+   "total": 66704
+  },
+  "s4+fused+lean+sender+ring+tile+w2+ids+links+vhub+one+join+union+h1+rebase+fine": {
+   "args": 480,
+   "args_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "bounded": false,
+   "cbs": 496,
+   "chips": [
+    69056,
+    69056,
+    69056,
+    69056
+   ],
+   "code": 67824,
+   "code_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "common": 0,
+   "sems": 256,
+   "top_cb": 30,
+   "top_sem": 15,
+   "total": 69056
+  },
+  "s4+fused+lean+sender+ring+tile+w2+ids+links+vhub+one+join+union+rebase": {
+   "args": 480,
+   "args_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "bounded": false,
+   "cbs": 496,
+   "chips": [
+    66032,
+    66032,
+    66032,
+    66032
+   ],
+   "code": 64800,
+   "code_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "common": 0,
+   "sems": 256,
+   "top_cb": 30,
+   "top_sem": 15,
+   "total": 66032
+  },
+  "s4+fused+lean+sender+ring+tile+w2+ids+links+vhub+one+join+union+rebase+fine": {
+   "args": 480,
+   "args_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "bounded": false,
+   "cbs": 496,
+   "chips": [
+    68432,
+    68432,
+    68432,
+    68432
+   ],
+   "code": 67200,
+   "code_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "common": 0,
+   "sems": 256,
+   "top_cb": 30,
+   "top_sem": 15,
+   "total": 68432
+  },
+  "s4+fused+lean+sender+ring+tile+w2+ids+links+vhub+one+join+union+x4": {
+   "args": 480,
+   "args_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "bounded": false,
+   "cbs": 496,
+   "chips": [
+    66160,
+    66160,
+    66160,
+    66160
+   ],
+   "code": 64928,
+   "code_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "common": 0,
+   "sems": 256,
+   "top_cb": 30,
+   "top_sem": 15,
+   "total": 66160
+  },
+  "s4+fused+lean+sender+ring+tile+w2+ids+links+vhub+one+join+union+x4+fine": {
+   "args": 480,
+   "args_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "bounded": false,
+   "cbs": 496,
+   "chips": [
+    68576,
+    68576,
+    68576,
+    68576
+   ],
+   "code": 67344,
+   "code_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "common": 0,
+   "sems": 256,
+   "top_cb": 30,
+   "top_sem": 15,
+   "total": 68576
+  },
+  "s4+fused+lean+sender+ring+tile+w2+ids+links+vhub+one+join+union+x4+h1": {
+   "args": 480,
+   "args_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "bounded": false,
+   "cbs": 496,
+   "chips": [
+    66832,
+    66832,
+    66832,
+    66832
+   ],
+   "code": 65600,
+   "code_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "common": 0,
+   "sems": 256,
+   "top_cb": 30,
+   "top_sem": 15,
+   "total": 66832
+  },
+  "s4+fused+lean+sender+ring+tile+w2+ids+links+vhub+one+join+union+x4+h1+fine": {
+   "args": 480,
+   "args_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "bounded": false,
+   "cbs": 496,
+   "chips": [
+    69200,
+    69200,
+    69200,
+    69200
+   ],
+   "code": 67968,
+   "code_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "common": 0,
+   "sems": 256,
+   "top_cb": 30,
+   "top_sem": 15,
+   "total": 69200
+  },
+  "s4+fused+lean+sender+ring+tile+w2+ids+links+vhub+one+join+union+x4+h1+rebase": {
+   "args": 480,
+   "args_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "bounded": false,
+   "cbs": 496,
+   "chips": [
+    66816,
+    66816,
+    66816,
+    66816
+   ],
+   "code": 65584,
+   "code_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "common": 0,
+   "sems": 256,
+   "top_cb": 30,
+   "top_sem": 15,
+   "total": 66816
+  },
+  "s4+fused+lean+sender+ring+tile+w2+ids+links+vhub+one+join+union+x4+h1+rebase+fine": {
+   "args": 480,
+   "args_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "bounded": false,
+   "cbs": 496,
+   "chips": [
+    69184,
+    69184,
+    69184,
+    69184
+   ],
+   "code": 67952,
+   "code_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "common": 0,
+   "sems": 256,
+   "top_cb": 30,
+   "top_sem": 15,
+   "total": 69184
+  },
+  "s4+fused+lean+sender+ring+tile+w2+ids+links+vhub+one+join+union+x4+rebase": {
+   "args": 480,
+   "args_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "bounded": false,
+   "cbs": 496,
+   "chips": [
+    66144,
+    66144,
+    66144,
+    66144
+   ],
+   "code": 64912,
+   "code_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "common": 0,
+   "sems": 256,
+   "top_cb": 30,
+   "top_sem": 15,
+   "total": 66144
+  },
+  "s4+fused+lean+sender+ring+tile+w2+ids+links+vhub+one+join+union+x4+rebase+fine": {
+   "args": 480,
+   "args_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "bounded": false,
+   "cbs": 496,
+   "chips": [
+    68560,
+    68560,
+    68560,
+    68560
+   ],
+   "code": 67328,
+   "code_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "common": 0,
+   "sems": 256,
+   "top_cb": 30,
+   "top_sem": 15,
+   "total": 68560
+  },
+  "s4+fused+lean+sender+ring+tile+w2+ids+links+vhub+one+join+x4": {
+   "args": 480,
+   "args_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "bounded": false,
+   "cbs": 496,
+   "chips": [
+    66912,
+    66912,
+    66912,
+    66912
+   ],
+   "code": 65680,
+   "code_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "common": 0,
+   "sems": 256,
+   "top_cb": 30,
+   "top_sem": 15,
+   "total": 66912
+  },
+  "s4+fused+lean+sender+ring+tile+w2+ids+links+vhub+one+join+x4+fine": {
+   "args": 480,
+   "args_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "bounded": false,
+   "cbs": 496,
+   "chips": [
+    69136,
+    69136,
+    69136,
+    69136
+   ],
+   "code": 67904,
+   "code_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "common": 0,
+   "sems": 256,
+   "top_cb": 30,
+   "top_sem": 15,
+   "total": 69136
+  },
+  "s4+fused+lean+sender+ring+tile+w2+ids+links+vhub+one+join+x4+h1": {
+   "args": 480,
+   "args_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "bounded": false,
+   "cbs": 496,
+   "chips": [
+    67440,
+    67440,
+    67440,
+    67440
+   ],
+   "code": 66208,
+   "code_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "common": 0,
+   "sems": 256,
+   "top_cb": 30,
+   "top_sem": 15,
+   "total": 67440
+  },
+  "s4+fused+lean+sender+ring+tile+w2+ids+links+vhub+one+join+x4+h1+fine": {
+   "args": 480,
+   "args_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "bounded": false,
+   "cbs": 496,
+   "chips": [
+    69696,
+    69696,
+    69696,
+    69696
+   ],
+   "code": 68464,
+   "code_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "common": 0,
+   "sems": 256,
+   "top_cb": 30,
+   "top_sem": 15,
+   "total": 69696
+  },
+  "s4+fused+lean+sender+ring+tile+w2+ids+links+vhub+one+join+x4+h1+rebase": {
+   "args": 480,
+   "args_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "bounded": false,
+   "cbs": 496,
+   "chips": [
+    67424,
+    67424,
+    67424,
+    67424
+   ],
+   "code": 66192,
+   "code_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "common": 0,
+   "sems": 256,
+   "top_cb": 30,
+   "top_sem": 15,
+   "total": 67424
+  },
+  "s4+fused+lean+sender+ring+tile+w2+ids+links+vhub+one+join+x4+h1+rebase+fine": {
+   "args": 480,
+   "args_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "bounded": false,
+   "cbs": 496,
+   "chips": [
+    69680,
+    69680,
+    69680,
+    69680
+   ],
+   "code": 68448,
+   "code_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "common": 0,
+   "sems": 256,
+   "top_cb": 30,
+   "top_sem": 15,
+   "total": 69680
+  },
+  "s4+fused+lean+sender+ring+tile+w2+ids+links+vhub+one+join+x4+rebase": {
+   "args": 480,
+   "args_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "bounded": false,
+   "cbs": 496,
+   "chips": [
+    66912,
+    66912,
+    66912,
+    66912
+   ],
+   "code": 65680,
+   "code_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "common": 0,
+   "sems": 256,
+   "top_cb": 30,
+   "top_sem": 15,
+   "total": 66912
+  },
+  "s4+fused+lean+sender+ring+tile+w2+ids+links+vhub+one+join+x4+rebase+fine": {
+   "args": 480,
+   "args_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "bounded": false,
+   "cbs": 496,
+   "chips": [
+    69136,
+    69136,
+    69136,
+    69136
+   ],
+   "code": 67904,
+   "code_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "common": 0,
+   "sems": 256,
+   "top_cb": 30,
+   "top_sem": 15,
+   "total": 69136
+  },
+  "s4+fused+lean+sender+ring+tile+w2+ids+links+vhub+one+link": {
+   "args": 480,
+   "args_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "bounded": false,
+   "cbs": 496,
+   "chips": [
+    66576,
+    66576,
+    66576,
+    66576
+   ],
+   "code": 65344,
+   "code_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "common": 0,
+   "sems": 256,
+   "top_cb": 30,
+   "top_sem": 15,
+   "total": 66576
+  },
+  "s4+fused+lean+sender+ring+tile+w2+ids+links+vhub+one+link+fine": {
+   "args": 480,
+   "args_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "bounded": false,
+   "cbs": 496,
+   "chips": [
+    68880,
+    68880,
+    68880,
+    68880
+   ],
+   "code": 67648,
+   "code_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "common": 0,
+   "sems": 256,
+   "top_cb": 30,
+   "top_sem": 15,
+   "total": 68880
+  },
+  "s4+fused+lean+sender+ring+tile+w2+ids+links+vhub+one+link+h1": {
+   "args": 480,
+   "args_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "bounded": false,
+   "cbs": 496,
+   "chips": [
+    67072,
+    67072,
+    67072,
+    67072
+   ],
+   "code": 65840,
+   "code_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "common": 0,
+   "sems": 256,
+   "top_cb": 30,
+   "top_sem": 15,
+   "total": 67072
+  },
+  "s4+fused+lean+sender+ring+tile+w2+ids+links+vhub+one+link+h1+fine": {
+   "args": 480,
+   "args_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "bounded": false,
+   "cbs": 496,
+   "chips": [
+    69376,
+    69376,
+    69376,
+    69376
+   ],
+   "code": 68144,
+   "code_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "common": 0,
+   "sems": 256,
+   "top_cb": 30,
+   "top_sem": 15,
+   "total": 69376
+  },
+  "s4+fused+lean+sender+ring+tile+w2+ids+links+vhub+one+link+h1+rebase": {
+   "args": 480,
+   "args_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "bounded": false,
+   "cbs": 496,
+   "chips": [
+    67056,
+    67056,
+    67056,
+    67056
+   ],
+   "code": 65824,
+   "code_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "common": 0,
+   "sems": 256,
+   "top_cb": 30,
+   "top_sem": 15,
+   "total": 67056
+  },
+  "s4+fused+lean+sender+ring+tile+w2+ids+links+vhub+one+link+h1+rebase+fine": {
+   "args": 480,
+   "args_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "bounded": false,
+   "cbs": 496,
+   "chips": [
+    69360,
+    69360,
+    69360,
+    69360
+   ],
+   "code": 68128,
+   "code_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "common": 0,
+   "sems": 256,
+   "top_cb": 30,
+   "top_sem": 15,
+   "total": 69360
+  },
+  "s4+fused+lean+sender+ring+tile+w2+ids+links+vhub+one+link+rebase": {
+   "args": 480,
+   "args_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "bounded": false,
+   "cbs": 496,
+   "chips": [
+    66576,
+    66576,
+    66576,
+    66576
+   ],
+   "code": 65344,
+   "code_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "common": 0,
+   "sems": 256,
+   "top_cb": 30,
+   "top_sem": 15,
+   "total": 66576
+  },
+  "s4+fused+lean+sender+ring+tile+w2+ids+links+vhub+one+link+rebase+fine": {
+   "args": 480,
+   "args_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "bounded": false,
+   "cbs": 496,
+   "chips": [
+    68864,
+    68864,
+    68864,
+    68864
+   ],
+   "code": 67632,
+   "code_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "common": 0,
+   "sems": 256,
+   "top_cb": 30,
+   "top_sem": 15,
+   "total": 68864
+  },
+  "s4+fused+lean+sender+ring+tile+w2+ids+links+vhub+one+link+two": {
+   "args": 480,
+   "args_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "bounded": false,
+   "cbs": 496,
+   "chips": [
+    69296,
+    69296,
+    69296,
+    69296
+   ],
+   "code": 68064,
+   "code_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "common": 0,
+   "sems": 256,
+   "top_cb": 30,
+   "top_sem": 15,
+   "total": 69296
+  },
+  "s4+fused+lean+sender+ring+tile+w2+ids+links+vhub+one+link+two+h1": {
+   "args": 480,
+   "args_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "bounded": false,
+   "cbs": 496,
+   "chips": [
+    69840,
+    69840,
+    69840,
+    69840
+   ],
+   "code": 68608,
+   "code_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "common": 0,
+   "sems": 256,
+   "top_cb": 30,
+   "top_sem": 15,
+   "total": 69840
+  },
+  "s4+fused+lean+sender+ring+tile+w2+ids+links+vhub+one+link+two+h1+rebase": {
+   "args": 480,
+   "args_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "bounded": false,
+   "cbs": 496,
+   "chips": [
+    69824,
+    69824,
+    69824,
+    69824
+   ],
+   "code": 68592,
+   "code_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "common": 0,
+   "sems": 256,
+   "top_cb": 30,
+   "top_sem": 15,
+   "total": 69824
+  },
+  "s4+fused+lean+sender+ring+tile+w2+ids+links+vhub+one+link+two+rebase": {
+   "args": 480,
+   "args_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "bounded": false,
+   "cbs": 496,
+   "chips": [
+    69296,
+    69296,
+    69296,
+    69296
+   ],
+   "code": 68064,
+   "code_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "common": 0,
+   "sems": 256,
+   "top_cb": 30,
+   "top_sem": 15,
+   "total": 69296
+  },
+  "s4+fused+lean+sender+ring+tile+w2+ids+links+vhub+one+link+two+union": {
+   "args": 480,
+   "args_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "bounded": false,
+   "cbs": 496,
+   "chips": [
+    68560,
+    68560,
+    68560,
+    68560
+   ],
+   "code": 67328,
+   "code_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "common": 0,
+   "sems": 256,
+   "top_cb": 30,
+   "top_sem": 15,
+   "total": 68560
+  },
+  "s4+fused+lean+sender+ring+tile+w2+ids+links+vhub+one+link+two+union+h1": {
+   "args": 480,
+   "args_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "bounded": false,
+   "cbs": 496,
+   "chips": [
+    69232,
+    69232,
+    69232,
+    69232
+   ],
+   "code": 68000,
+   "code_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "common": 0,
+   "sems": 256,
+   "top_cb": 30,
+   "top_sem": 15,
+   "total": 69232
+  },
+  "s4+fused+lean+sender+ring+tile+w2+ids+links+vhub+one+link+two+union+h1+rebase": {
+   "args": 480,
+   "args_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "bounded": false,
+   "cbs": 496,
+   "chips": [
+    69216,
+    69216,
+    69216,
+    69216
+   ],
+   "code": 67984,
+   "code_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "common": 0,
+   "sems": 256,
+   "top_cb": 30,
+   "top_sem": 15,
+   "total": 69216
+  },
+  "s4+fused+lean+sender+ring+tile+w2+ids+links+vhub+one+link+two+union+rebase": {
+   "args": 480,
+   "args_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "bounded": false,
+   "cbs": 496,
+   "chips": [
+    68560,
+    68560,
+    68560,
+    68560
+   ],
+   "code": 67328,
+   "code_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "common": 0,
+   "sems": 256,
+   "top_cb": 30,
+   "top_sem": 15,
+   "total": 68560
+  },
+  "s4+fused+lean+sender+ring+tile+w2+ids+links+vhub+one+link+two+union+x4": {
+   "args": 480,
+   "args_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "bounded": false,
+   "cbs": 496,
+   "chips": [
+    68672,
+    68672,
+    68672,
+    68672
+   ],
+   "code": 67440,
+   "code_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "common": 0,
+   "sems": 256,
+   "top_cb": 30,
+   "top_sem": 15,
+   "total": 68672
+  },
+  "s4+fused+lean+sender+ring+tile+w2+ids+links+vhub+one+link+two+union+x4+h1": {
+   "args": 480,
+   "args_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "bounded": false,
+   "cbs": 496,
+   "chips": [
+    69344,
+    69344,
+    69344,
+    69344
+   ],
+   "code": 68112,
+   "code_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "common": 0,
+   "sems": 256,
+   "top_cb": 30,
+   "top_sem": 15,
+   "total": 69344
+  },
+  "s4+fused+lean+sender+ring+tile+w2+ids+links+vhub+one+link+two+union+x4+h1+rebase": {
+   "args": 480,
+   "args_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "bounded": false,
+   "cbs": 496,
+   "chips": [
+    69328,
+    69328,
+    69328,
+    69328
+   ],
+   "code": 68096,
+   "code_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "common": 0,
+   "sems": 256,
+   "top_cb": 30,
+   "top_sem": 15,
+   "total": 69328
+  },
+  "s4+fused+lean+sender+ring+tile+w2+ids+links+vhub+one+link+two+union+x4+rebase": {
+   "args": 480,
+   "args_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "bounded": false,
+   "cbs": 496,
+   "chips": [
+    68656,
+    68656,
+    68656,
+    68656
+   ],
+   "code": 67424,
+   "code_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "common": 0,
+   "sems": 256,
+   "top_cb": 30,
+   "top_sem": 15,
+   "total": 68656
+  },
+  "s4+fused+lean+sender+ring+tile+w2+ids+links+vhub+one+link+two+x4": {
+   "args": 480,
+   "args_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "bounded": false,
+   "cbs": 496,
+   "chips": [
+    69408,
+    69408,
+    69408,
+    69408
+   ],
+   "code": 68176,
+   "code_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "common": 0,
+   "sems": 256,
+   "top_cb": 30,
+   "top_sem": 15,
+   "total": 69408
+  },
+  "s4+fused+lean+sender+ring+tile+w2+ids+links+vhub+one+link+two+x4+h1": {
+   "args": 480,
+   "args_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "bounded": false,
+   "cbs": 496,
+   "chips": [
+    69952,
+    69952,
+    69952,
+    69952
+   ],
+   "code": 68720,
+   "code_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "common": 0,
+   "sems": 256,
+   "top_cb": 30,
+   "top_sem": 15,
+   "total": 69952
+  },
+  "s4+fused+lean+sender+ring+tile+w2+ids+links+vhub+one+link+two+x4+h1+rebase": {
+   "args": 480,
+   "args_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "bounded": false,
+   "cbs": 496,
+   "chips": [
+    69936,
+    69936,
+    69936,
+    69936
+   ],
+   "code": 68704,
+   "code_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "common": 0,
+   "sems": 256,
+   "top_cb": 30,
+   "top_sem": 15,
+   "total": 69936
+  },
+  "s4+fused+lean+sender+ring+tile+w2+ids+links+vhub+one+link+two+x4+rebase": {
+   "args": 480,
+   "args_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "bounded": false,
+   "cbs": 496,
+   "chips": [
+    69408,
+    69408,
+    69408,
+    69408
+   ],
+   "code": 68176,
+   "code_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "common": 0,
+   "sems": 256,
+   "top_cb": 30,
+   "top_sem": 15,
+   "total": 69408
+  },
+  "s4+fused+lean+sender+ring+tile+w2+ids+links+vhub+one+link+union": {
+   "args": 480,
+   "args_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "bounded": false,
+   "cbs": 496,
+   "chips": [
+    65840,
+    65840,
+    65840,
+    65840
+   ],
+   "code": 64608,
+   "code_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "common": 0,
+   "sems": 256,
+   "top_cb": 30,
+   "top_sem": 15,
+   "total": 65840
+  },
+  "s4+fused+lean+sender+ring+tile+w2+ids+links+vhub+one+link+union+fine": {
+   "args": 480,
+   "args_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "bounded": false,
+   "cbs": 496,
+   "chips": [
+    68288,
+    68288,
+    68288,
+    68288
+   ],
+   "code": 67056,
+   "code_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "common": 0,
+   "sems": 256,
+   "top_cb": 30,
+   "top_sem": 15,
+   "total": 68288
+  },
+  "s4+fused+lean+sender+ring+tile+w2+ids+links+vhub+one+link+union+h1": {
+   "args": 480,
+   "args_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "bounded": false,
+   "cbs": 496,
+   "chips": [
+    66448,
+    66448,
+    66448,
+    66448
+   ],
+   "code": 65216,
+   "code_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "common": 0,
+   "sems": 256,
+   "top_cb": 30,
+   "top_sem": 15,
+   "total": 66448
+  },
+  "s4+fused+lean+sender+ring+tile+w2+ids+links+vhub+one+link+union+h1+fine": {
+   "args": 480,
+   "args_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "bounded": false,
+   "cbs": 496,
+   "chips": [
+    68864,
+    68864,
+    68864,
+    68864
+   ],
+   "code": 67632,
+   "code_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "common": 0,
+   "sems": 256,
+   "top_cb": 30,
+   "top_sem": 15,
+   "total": 68864
+  },
+  "s4+fused+lean+sender+ring+tile+w2+ids+links+vhub+one+link+union+h1+rebase": {
+   "args": 480,
+   "args_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "bounded": false,
+   "cbs": 496,
+   "chips": [
+    66448,
+    66448,
+    66448,
+    66448
+   ],
+   "code": 65216,
+   "code_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "common": 0,
+   "sems": 256,
+   "top_cb": 30,
+   "top_sem": 15,
+   "total": 66448
+  },
+  "s4+fused+lean+sender+ring+tile+w2+ids+links+vhub+one+link+union+h1+rebase+fine": {
+   "args": 480,
+   "args_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "bounded": false,
+   "cbs": 496,
+   "chips": [
+    68832,
+    68832,
+    68832,
+    68832
+   ],
+   "code": 67600,
+   "code_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "common": 0,
+   "sems": 256,
+   "top_cb": 30,
+   "top_sem": 15,
+   "total": 68832
+  },
+  "s4+fused+lean+sender+ring+tile+w2+ids+links+vhub+one+link+union+rebase": {
+   "args": 480,
+   "args_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "bounded": false,
+   "cbs": 496,
+   "chips": [
+    65824,
+    65824,
+    65824,
+    65824
+   ],
+   "code": 64592,
+   "code_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "common": 0,
+   "sems": 256,
+   "top_cb": 30,
+   "top_sem": 15,
+   "total": 65824
+  },
+  "s4+fused+lean+sender+ring+tile+w2+ids+links+vhub+one+link+union+rebase+fine": {
+   "args": 480,
+   "args_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "bounded": false,
+   "cbs": 496,
+   "chips": [
+    68288,
+    68288,
+    68288,
+    68288
+   ],
+   "code": 67056,
+   "code_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "common": 0,
+   "sems": 256,
+   "top_cb": 30,
+   "top_sem": 15,
+   "total": 68288
+  },
+  "s4+fused+lean+sender+ring+tile+w2+ids+links+vhub+one+link+union+x4": {
+   "args": 480,
+   "args_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "bounded": false,
+   "cbs": 496,
+   "chips": [
+    65936,
+    65936,
+    65936,
+    65936
+   ],
+   "code": 64704,
+   "code_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "common": 0,
+   "sems": 256,
+   "top_cb": 30,
+   "top_sem": 15,
+   "total": 65936
+  },
+  "s4+fused+lean+sender+ring+tile+w2+ids+links+vhub+one+link+union+x4+fine": {
+   "args": 480,
+   "args_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "bounded": false,
+   "cbs": 496,
+   "chips": [
+    68400,
+    68400,
+    68400,
+    68400
+   ],
+   "code": 67168,
+   "code_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "common": 0,
+   "sems": 256,
+   "top_cb": 30,
+   "top_sem": 15,
+   "total": 68400
+  },
+  "s4+fused+lean+sender+ring+tile+w2+ids+links+vhub+one+link+union+x4+h1": {
+   "args": 480,
+   "args_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "bounded": false,
+   "cbs": 496,
+   "chips": [
+    66560,
+    66560,
+    66560,
+    66560
+   ],
+   "code": 65328,
+   "code_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "common": 0,
+   "sems": 256,
+   "top_cb": 30,
+   "top_sem": 15,
+   "total": 66560
+  },
+  "s4+fused+lean+sender+ring+tile+w2+ids+links+vhub+one+link+union+x4+h1+fine": {
+   "args": 480,
+   "args_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "bounded": false,
+   "cbs": 496,
+   "chips": [
+    68960,
+    68960,
+    68960,
+    68960
+   ],
+   "code": 67728,
+   "code_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "common": 0,
+   "sems": 256,
+   "top_cb": 30,
+   "top_sem": 15,
+   "total": 68960
+  },
+  "s4+fused+lean+sender+ring+tile+w2+ids+links+vhub+one+link+union+x4+h1+rebase": {
+   "args": 480,
+   "args_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "bounded": false,
+   "cbs": 496,
+   "chips": [
+    66560,
+    66560,
+    66560,
+    66560
+   ],
+   "code": 65328,
+   "code_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "common": 0,
+   "sems": 256,
+   "top_cb": 30,
+   "top_sem": 15,
+   "total": 66560
+  },
+  "s4+fused+lean+sender+ring+tile+w2+ids+links+vhub+one+link+union+x4+h1+rebase+fine": {
+   "args": 480,
+   "args_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "bounded": false,
+   "cbs": 496,
+   "chips": [
+    68960,
+    68960,
+    68960,
+    68960
+   ],
+   "code": 67728,
+   "code_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "common": 0,
+   "sems": 256,
+   "top_cb": 30,
+   "top_sem": 15,
+   "total": 68960
+  },
+  "s4+fused+lean+sender+ring+tile+w2+ids+links+vhub+one+link+union+x4+rebase": {
+   "args": 480,
+   "args_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "bounded": false,
+   "cbs": 496,
+   "chips": [
+    65936,
+    65936,
+    65936,
+    65936
+   ],
+   "code": 64704,
+   "code_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "common": 0,
+   "sems": 256,
+   "top_cb": 30,
+   "top_sem": 15,
+   "total": 65936
+  },
+  "s4+fused+lean+sender+ring+tile+w2+ids+links+vhub+one+link+union+x4+rebase+fine": {
+   "args": 480,
+   "args_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "bounded": false,
+   "cbs": 496,
+   "chips": [
+    68400,
+    68400,
+    68400,
+    68400
+   ],
+   "code": 67168,
+   "code_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "common": 0,
+   "sems": 256,
+   "top_cb": 30,
+   "top_sem": 15,
+   "total": 68400
+  },
+  "s4+fused+lean+sender+ring+tile+w2+ids+links+vhub+one+link+x4": {
+   "args": 480,
+   "args_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "bounded": false,
+   "cbs": 496,
+   "chips": [
+    66688,
+    66688,
+    66688,
+    66688
+   ],
+   "code": 65456,
+   "code_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "common": 0,
+   "sems": 256,
+   "top_cb": 30,
+   "top_sem": 15,
+   "total": 66688
+  },
+  "s4+fused+lean+sender+ring+tile+w2+ids+links+vhub+one+link+x4+fine": {
+   "args": 480,
+   "args_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "bounded": false,
+   "cbs": 496,
+   "chips": [
+    68992,
+    68992,
+    68992,
+    68992
+   ],
+   "code": 67760,
+   "code_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "common": 0,
+   "sems": 256,
+   "top_cb": 30,
+   "top_sem": 15,
+   "total": 68992
+  },
+  "s4+fused+lean+sender+ring+tile+w2+ids+links+vhub+one+link+x4+h1": {
+   "args": 480,
+   "args_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "bounded": false,
+   "cbs": 496,
+   "chips": [
+    67184,
+    67184,
+    67184,
+    67184
+   ],
+   "code": 65952,
+   "code_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "common": 0,
+   "sems": 256,
+   "top_cb": 30,
+   "top_sem": 15,
+   "total": 67184
+  },
+  "s4+fused+lean+sender+ring+tile+w2+ids+links+vhub+one+link+x4+h1+fine": {
+   "args": 480,
+   "args_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "bounded": false,
+   "cbs": 496,
+   "chips": [
+    69488,
+    69488,
+    69488,
+    69488
+   ],
+   "code": 68256,
+   "code_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "common": 0,
+   "sems": 256,
+   "top_cb": 30,
+   "top_sem": 15,
+   "total": 69488
+  },
+  "s4+fused+lean+sender+ring+tile+w2+ids+links+vhub+one+link+x4+h1+rebase": {
+   "args": 480,
+   "args_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "bounded": false,
+   "cbs": 496,
+   "chips": [
+    67168,
+    67168,
+    67168,
+    67168
+   ],
+   "code": 65936,
+   "code_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "common": 0,
+   "sems": 256,
+   "top_cb": 30,
+   "top_sem": 15,
+   "total": 67168
+  },
+  "s4+fused+lean+sender+ring+tile+w2+ids+links+vhub+one+link+x4+h1+rebase+fine": {
+   "args": 480,
+   "args_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "bounded": false,
+   "cbs": 496,
+   "chips": [
+    69472,
+    69472,
+    69472,
+    69472
+   ],
+   "code": 68240,
+   "code_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "common": 0,
+   "sems": 256,
+   "top_cb": 30,
+   "top_sem": 15,
+   "total": 69472
+  },
+  "s4+fused+lean+sender+ring+tile+w2+ids+links+vhub+one+link+x4+rebase": {
+   "args": 480,
+   "args_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "bounded": false,
+   "cbs": 496,
+   "chips": [
+    66672,
+    66672,
+    66672,
+    66672
+   ],
+   "code": 65440,
+   "code_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "common": 0,
+   "sems": 256,
+   "top_cb": 30,
+   "top_sem": 15,
+   "total": 66672
+  },
+  "s4+fused+lean+sender+ring+tile+w2+ids+links+vhub+one+link+x4+rebase+fine": {
+   "args": 480,
+   "args_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "bounded": false,
+   "cbs": 496,
+   "chips": [
+    68976,
+    68976,
+    68976,
+    68976
+   ],
+   "code": 67744,
+   "code_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "common": 0,
+   "sems": 256,
+   "top_cb": 30,
+   "top_sem": 15,
+   "total": 68976
+  },
+  "s4+fused+lean+sender+ring+tile+w2+ids+links+vhub+one+rebase": {
+   "args": 480,
+   "args_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "bounded": false,
+   "cbs": 496,
+   "chips": [
+    66736,
+    66736,
+    66736,
+    66736
+   ],
+   "code": 65504,
+   "code_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "common": 0,
+   "sems": 256,
+   "top_cb": 30,
+   "top_sem": 15,
+   "total": 66736
+  },
+  "s4+fused+lean+sender+ring+tile+w2+ids+links+vhub+one+rebase+fine": {
+   "args": 480,
+   "args_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "bounded": false,
+   "cbs": 496,
+   "chips": [
+    68960,
+    68960,
+    68960,
+    68960
+   ],
+   "code": 67728,
+   "code_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "common": 0,
+   "sems": 256,
+   "top_cb": 30,
+   "top_sem": 15,
+   "total": 68960
+  },
+  "s4+fused+lean+sender+ring+tile+w2+ids+links+vhub+one+union": {
+   "args": 480,
+   "args_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "bounded": false,
+   "cbs": 496,
+   "chips": [
+    65984,
+    65984,
+    65984,
+    65984
+   ],
+   "code": 64752,
+   "code_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "common": 0,
+   "sems": 256,
+   "top_cb": 30,
+   "top_sem": 15,
+   "total": 65984
+  },
+  "s4+fused+lean+sender+ring+tile+w2+ids+links+vhub+one+union+fine": {
+   "args": 480,
+   "args_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "bounded": false,
+   "cbs": 496,
+   "chips": [
+    68416,
+    68416,
+    68416,
+    68416
+   ],
+   "code": 67184,
+   "code_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "common": 0,
+   "sems": 256,
+   "top_cb": 30,
+   "top_sem": 15,
+   "total": 68416
+  },
+  "s4+fused+lean+sender+ring+tile+w2+ids+links+vhub+one+union+h1": {
+   "args": 480,
+   "args_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "bounded": false,
+   "cbs": 496,
+   "chips": [
+    66656,
+    66656,
+    66656,
+    66656
+   ],
+   "code": 65424,
+   "code_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "common": 0,
+   "sems": 256,
+   "top_cb": 30,
+   "top_sem": 15,
+   "total": 66656
+  },
+  "s4+fused+lean+sender+ring+tile+w2+ids+links+vhub+one+union+h1+fine": {
+   "args": 480,
+   "args_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "bounded": false,
+   "cbs": 496,
+   "chips": [
+    69024,
+    69024,
+    69024,
+    69024
+   ],
+   "code": 67792,
+   "code_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "common": 0,
+   "sems": 256,
+   "top_cb": 30,
+   "top_sem": 15,
+   "total": 69024
+  },
+  "s4+fused+lean+sender+ring+tile+w2+ids+links+vhub+one+union+h1+rebase": {
+   "args": 480,
+   "args_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "bounded": false,
+   "cbs": 496,
+   "chips": [
+    66656,
+    66656,
+    66656,
+    66656
+   ],
+   "code": 65424,
+   "code_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "common": 0,
+   "sems": 256,
+   "top_cb": 30,
+   "top_sem": 15,
+   "total": 66656
+  },
+  "s4+fused+lean+sender+ring+tile+w2+ids+links+vhub+one+union+h1+rebase+fine": {
+   "args": 480,
+   "args_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "bounded": false,
+   "cbs": 496,
+   "chips": [
+    69008,
+    69008,
+    69008,
+    69008
+   ],
+   "code": 67776,
+   "code_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "common": 0,
+   "sems": 256,
+   "top_cb": 30,
+   "top_sem": 15,
+   "total": 69008
+  },
+  "s4+fused+lean+sender+ring+tile+w2+ids+links+vhub+one+union+rebase": {
+   "args": 480,
+   "args_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "bounded": false,
+   "cbs": 496,
+   "chips": [
+    65968,
+    65968,
+    65968,
+    65968
+   ],
+   "code": 64736,
+   "code_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "common": 0,
+   "sems": 256,
+   "top_cb": 30,
+   "top_sem": 15,
+   "total": 65968
+  },
+  "s4+fused+lean+sender+ring+tile+w2+ids+links+vhub+one+union+rebase+fine": {
+   "args": 480,
+   "args_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "bounded": false,
+   "cbs": 496,
+   "chips": [
+    68384,
+    68384,
+    68384,
+    68384
+   ],
+   "code": 67152,
+   "code_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "common": 0,
+   "sems": 256,
+   "top_cb": 30,
+   "top_sem": 15,
+   "total": 68384
+  },
+  "s4+fused+lean+sender+ring+tile+w2+ids+links+vhub+one+union+x4": {
+   "args": 480,
+   "args_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "bounded": false,
+   "cbs": 496,
+   "chips": [
+    66096,
+    66096,
+    66096,
+    66096
+   ],
+   "code": 64864,
+   "code_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "common": 0,
+   "sems": 256,
+   "top_cb": 30,
+   "top_sem": 15,
+   "total": 66096
+  },
+  "s4+fused+lean+sender+ring+tile+w2+ids+links+vhub+one+union+x4+fine": {
+   "args": 480,
+   "args_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "bounded": false,
+   "cbs": 496,
+   "chips": [
+    68528,
+    68528,
+    68528,
+    68528
+   ],
+   "code": 67296,
+   "code_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "common": 0,
+   "sems": 256,
+   "top_cb": 30,
+   "top_sem": 15,
+   "total": 68528
+  },
+  "s4+fused+lean+sender+ring+tile+w2+ids+links+vhub+one+union+x4+h1": {
+   "args": 480,
+   "args_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "bounded": false,
+   "cbs": 496,
+   "chips": [
+    66768,
+    66768,
+    66768,
+    66768
+   ],
+   "code": 65536,
+   "code_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "common": 0,
+   "sems": 256,
+   "top_cb": 30,
+   "top_sem": 15,
+   "total": 66768
+  },
+  "s4+fused+lean+sender+ring+tile+w2+ids+links+vhub+one+union+x4+h1+fine": {
+   "args": 480,
+   "args_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "bounded": false,
+   "cbs": 496,
+   "chips": [
+    69152,
+    69152,
+    69152,
+    69152
+   ],
+   "code": 67920,
+   "code_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "common": 0,
+   "sems": 256,
+   "top_cb": 30,
+   "top_sem": 15,
+   "total": 69152
+  },
+  "s4+fused+lean+sender+ring+tile+w2+ids+links+vhub+one+union+x4+h1+rebase": {
+   "args": 480,
+   "args_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "bounded": false,
+   "cbs": 496,
+   "chips": [
+    66768,
+    66768,
+    66768,
+    66768
+   ],
+   "code": 65536,
+   "code_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "common": 0,
+   "sems": 256,
+   "top_cb": 30,
+   "top_sem": 15,
+   "total": 66768
+  },
+  "s4+fused+lean+sender+ring+tile+w2+ids+links+vhub+one+union+x4+h1+rebase+fine": {
+   "args": 480,
+   "args_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "bounded": false,
+   "cbs": 496,
+   "chips": [
+    69120,
+    69120,
+    69120,
+    69120
+   ],
+   "code": 67888,
+   "code_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "common": 0,
+   "sems": 256,
+   "top_cb": 30,
+   "top_sem": 15,
+   "total": 69120
+  },
+  "s4+fused+lean+sender+ring+tile+w2+ids+links+vhub+one+union+x4+rebase": {
+   "args": 480,
+   "args_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "bounded": false,
+   "cbs": 496,
+   "chips": [
+    66080,
+    66080,
+    66080,
+    66080
+   ],
+   "code": 64848,
+   "code_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "common": 0,
+   "sems": 256,
+   "top_cb": 30,
+   "top_sem": 15,
+   "total": 66080
+  },
+  "s4+fused+lean+sender+ring+tile+w2+ids+links+vhub+one+union+x4+rebase+fine": {
+   "args": 480,
+   "args_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "bounded": false,
+   "cbs": 496,
+   "chips": [
+    68512,
+    68512,
+    68512,
+    68512
+   ],
+   "code": 67280,
+   "code_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "common": 0,
+   "sems": 256,
+   "top_cb": 30,
+   "top_sem": 15,
+   "total": 68512
+  },
+  "s4+fused+lean+sender+ring+tile+w2+ids+links+vhub+one+x4": {
+   "args": 480,
+   "args_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "bounded": false,
+   "cbs": 496,
+   "chips": [
+    66864,
+    66864,
+    66864,
+    66864
+   ],
+   "code": 65632,
+   "code_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "common": 0,
+   "sems": 256,
+   "top_cb": 30,
+   "top_sem": 15,
+   "total": 66864
+  },
+  "s4+fused+lean+sender+ring+tile+w2+ids+links+vhub+one+x4+fine": {
+   "args": 480,
+   "args_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "bounded": false,
+   "cbs": 496,
+   "chips": [
+    69088,
+    69088,
+    69088,
+    69088
+   ],
+   "code": 67856,
+   "code_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "common": 0,
+   "sems": 256,
+   "top_cb": 30,
+   "top_sem": 15,
+   "total": 69088
+  },
+  "s4+fused+lean+sender+ring+tile+w2+ids+links+vhub+one+x4+h1": {
+   "args": 480,
+   "args_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "bounded": false,
+   "cbs": 496,
+   "chips": [
+    67392,
+    67392,
+    67392,
+    67392
+   ],
+   "code": 66160,
+   "code_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "common": 0,
+   "sems": 256,
+   "top_cb": 30,
+   "top_sem": 15,
+   "total": 67392
+  },
+  "s4+fused+lean+sender+ring+tile+w2+ids+links+vhub+one+x4+h1+fine": {
+   "args": 480,
+   "args_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "bounded": false,
+   "cbs": 496,
+   "chips": [
+    69648,
+    69648,
+    69648,
+    69648
+   ],
+   "code": 68416,
+   "code_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "common": 0,
+   "sems": 256,
+   "top_cb": 30,
+   "top_sem": 15,
+   "total": 69648
+  },
+  "s4+fused+lean+sender+ring+tile+w2+ids+links+vhub+one+x4+h1+rebase": {
+   "args": 480,
+   "args_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "bounded": false,
+   "cbs": 496,
+   "chips": [
+    67376,
+    67376,
+    67376,
+    67376
+   ],
+   "code": 66144,
+   "code_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "common": 0,
+   "sems": 256,
+   "top_cb": 30,
+   "top_sem": 15,
+   "total": 67376
+  },
+  "s4+fused+lean+sender+ring+tile+w2+ids+links+vhub+one+x4+h1+rebase+fine": {
+   "args": 480,
+   "args_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "bounded": false,
+   "cbs": 496,
+   "chips": [
+    69632,
+    69632,
+    69632,
+    69632
+   ],
+   "code": 68400,
+   "code_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "common": 0,
+   "sems": 256,
+   "top_cb": 30,
+   "top_sem": 15,
+   "total": 69632
+  },
+  "s4+fused+lean+sender+ring+tile+w2+ids+links+vhub+one+x4+rebase": {
+   "args": 480,
+   "args_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "bounded": false,
+   "cbs": 496,
+   "chips": [
+    66848,
+    66848,
+    66848,
+    66848
+   ],
+   "code": 65616,
+   "code_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "common": 0,
+   "sems": 256,
+   "top_cb": 30,
+   "top_sem": 15,
+   "total": 66848
+  },
+  "s4+fused+lean+sender+ring+tile+w2+ids+links+vhub+one+x4+rebase+fine": {
+   "args": 480,
+   "args_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "bounded": false,
+   "cbs": 496,
+   "chips": [
+    69072,
+    69072,
+    69072,
+    69072
+   ],
+   "code": 67840,
+   "code_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "common": 0,
+   "sems": 256,
+   "top_cb": 30,
+   "top_sem": 15,
+   "total": 69072
+  },
+  "s4+fused+lean+sender+ring+tile+w2+ids+links+vhub+rebase": {
+   "args": 400,
+   "args_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "bounded": false,
+   "cbs": 496,
+   "chips": [
+    63600,
+    63600,
+    63600,
+    63600
+   ],
+   "code": 62448,
+   "code_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "common": 0,
+   "sems": 256,
+   "top_cb": 30,
+   "top_sem": 15,
+   "total": 63600
+  },
+  "s4+fused+lean+sender+ring+tile+w2+ids+links+vhub+rebase+fine": {
+   "args": 400,
+   "args_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "bounded": false,
+   "cbs": 496,
+   "chips": [
+    63792,
+    63792,
+    63792,
+    63792
+   ],
+   "code": 62640,
+   "code_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "common": 0,
+   "sems": 256,
+   "top_cb": 30,
+   "top_sem": 15,
+   "total": 63792
+  },
+  "s4+fused+lean+sender+ring+tile+w2+ids+links+vhub+turn": {
+   "args": 432,
+   "args_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "bounded": false,
+   "cbs": 496,
+   "chips": [
+    64016,
+    64016,
+    64016,
+    64016
+   ],
+   "code": 62832,
+   "code_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "common": 0,
+   "sems": 256,
+   "top_cb": 30,
+   "top_sem": 15,
+   "total": 64016
+  },
+  "s4+fused+lean+sender+ring+tile+w2+ids+links+vhub+turn+fine": {
+   "args": 432,
+   "args_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "bounded": false,
+   "cbs": 496,
+   "chips": [
+    64176,
+    64176,
+    64176,
+    64176
+   ],
+   "code": 62992,
+   "code_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "common": 0,
+   "sems": 256,
+   "top_cb": 30,
+   "top_sem": 15,
+   "total": 64176
+  },
+  "s4+fused+lean+sender+ring+tile+w2+ids+links+vhub+turn+h1": {
+   "args": 432,
+   "args_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "bounded": false,
+   "cbs": 496,
+   "chips": [
+    64496,
+    64496,
+    64496,
+    64496
+   ],
+   "code": 63312,
+   "code_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "common": 0,
+   "sems": 256,
+   "top_cb": 30,
+   "top_sem": 15,
+   "total": 64496
+  },
+  "s4+fused+lean+sender+ring+tile+w2+ids+links+vhub+turn+h1+fine": {
+   "args": 432,
+   "args_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "bounded": false,
+   "cbs": 496,
+   "chips": [
+    64672,
+    64672,
+    64672,
+    64672
+   ],
+   "code": 63488,
+   "code_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "common": 0,
+   "sems": 256,
+   "top_cb": 30,
+   "top_sem": 15,
+   "total": 64672
+  },
+  "s4+fused+lean+sender+ring+tile+w2+ids+links+vhub+turn+h1+rebase": {
+   "args": 432,
+   "args_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "bounded": false,
+   "cbs": 496,
+   "chips": [
+    64480,
+    64480,
+    64480,
+    64480
+   ],
+   "code": 63296,
+   "code_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "common": 0,
+   "sems": 256,
+   "top_cb": 30,
+   "top_sem": 15,
+   "total": 64480
+  },
+  "s4+fused+lean+sender+ring+tile+w2+ids+links+vhub+turn+h1+rebase+fine": {
+   "args": 432,
+   "args_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "bounded": false,
+   "cbs": 496,
+   "chips": [
+    64656,
+    64656,
+    64656,
+    64656
+   ],
+   "code": 63472,
+   "code_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "common": 0,
+   "sems": 256,
+   "top_cb": 30,
+   "top_sem": 15,
+   "total": 64656
+  },
+  "s4+fused+lean+sender+ring+tile+w2+ids+links+vhub+turn+rebase": {
+   "args": 432,
+   "args_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "bounded": false,
+   "cbs": 496,
+   "chips": [
+    64000,
+    64000,
+    64000,
+    64000
+   ],
+   "code": 62816,
+   "code_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "common": 0,
+   "sems": 256,
+   "top_cb": 30,
+   "top_sem": 15,
+   "total": 64000
+  },
+  "s4+fused+lean+sender+ring+tile+w2+ids+links+vhub+turn+rebase+fine": {
+   "args": 432,
+   "args_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "bounded": false,
+   "cbs": 496,
+   "chips": [
+    64176,
+    64176,
+    64176,
+    64176
+   ],
+   "code": 62992,
+   "code_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "common": 0,
+   "sems": 256,
+   "top_cb": 30,
+   "top_sem": 15,
+   "total": 64176
+  },
+  "s4+fused+lean+sender+ring+tile+w2+ids+links+vhub+turn+union": {
+   "args": 432,
+   "args_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "bounded": false,
+   "cbs": 496,
+   "chips": [
+    63280,
+    63280,
+    63280,
+    63280
+   ],
+   "code": 62096,
+   "code_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "common": 0,
+   "sems": 256,
+   "top_cb": 30,
+   "top_sem": 15,
+   "total": 63280
+  },
+  "s4+fused+lean+sender+ring+tile+w2+ids+links+vhub+turn+union+fine": {
+   "args": 432,
+   "args_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "bounded": false,
+   "cbs": 496,
+   "chips": [
+    63456,
+    63456,
+    63456,
+    63456
+   ],
+   "code": 62272,
+   "code_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "common": 0,
+   "sems": 256,
+   "top_cb": 30,
+   "top_sem": 15,
+   "total": 63456
+  },
+  "s4+fused+lean+sender+ring+tile+w2+ids+links+vhub+turn+union+h1": {
+   "args": 432,
+   "args_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "bounded": false,
+   "cbs": 496,
+   "chips": [
+    63632,
+    63632,
+    63632,
+    63632
+   ],
+   "code": 62448,
+   "code_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "common": 0,
+   "sems": 256,
+   "top_cb": 30,
+   "top_sem": 15,
+   "total": 63632
+  },
+  "s4+fused+lean+sender+ring+tile+w2+ids+links+vhub+turn+union+h1+fine": {
+   "args": 432,
+   "args_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "bounded": false,
+   "cbs": 496,
+   "chips": [
+    63824,
+    63824,
+    63824,
+    63824
+   ],
+   "code": 62640,
+   "code_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "common": 0,
+   "sems": 256,
+   "top_cb": 30,
+   "top_sem": 15,
+   "total": 63824
+  },
+  "s4+fused+lean+sender+ring+tile+w2+ids+links+vhub+turn+union+h1+rebase": {
+   "args": 432,
+   "args_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "bounded": false,
+   "cbs": 496,
+   "chips": [
+    63632,
+    63632,
+    63632,
+    63632
+   ],
+   "code": 62448,
+   "code_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "common": 0,
+   "sems": 256,
+   "top_cb": 30,
+   "top_sem": 15,
+   "total": 63632
+  },
+  "s4+fused+lean+sender+ring+tile+w2+ids+links+vhub+turn+union+h1+rebase+fine": {
+   "args": 432,
+   "args_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "bounded": false,
+   "cbs": 496,
+   "chips": [
+    63808,
+    63808,
+    63808,
+    63808
+   ],
+   "code": 62624,
+   "code_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "common": 0,
+   "sems": 256,
+   "top_cb": 30,
+   "top_sem": 15,
+   "total": 63808
+  },
+  "s4+fused+lean+sender+ring+tile+w2+ids+links+vhub+turn+union+rebase": {
+   "args": 432,
+   "args_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "bounded": false,
+   "cbs": 496,
+   "chips": [
+    63264,
+    63264,
+    63264,
+    63264
+   ],
+   "code": 62080,
+   "code_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "common": 0,
+   "sems": 256,
+   "top_cb": 30,
+   "top_sem": 15,
+   "total": 63264
+  },
+  "s4+fused+lean+sender+ring+tile+w2+ids+links+vhub+turn+union+rebase+fine": {
+   "args": 432,
+   "args_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "bounded": false,
+   "cbs": 496,
+   "chips": [
+    63440,
+    63440,
+    63440,
+    63440
+   ],
+   "code": 62256,
+   "code_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "common": 0,
+   "sems": 256,
+   "top_cb": 30,
+   "top_sem": 15,
+   "total": 63440
+  },
+  "s4+fused+lean+sender+ring+tile+w2+ids+links+vhub+turn+union+x4": {
+   "args": 432,
+   "args_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "bounded": false,
+   "cbs": 496,
+   "chips": [
+    63392,
+    63392,
+    63392,
+    63392
+   ],
+   "code": 62208,
+   "code_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "common": 0,
+   "sems": 256,
+   "top_cb": 30,
+   "top_sem": 15,
+   "total": 63392
+  },
+  "s4+fused+lean+sender+ring+tile+w2+ids+links+vhub+turn+union+x4+fine": {
+   "args": 432,
+   "args_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "bounded": false,
+   "cbs": 496,
+   "chips": [
+    63568,
+    63568,
+    63568,
+    63568
+   ],
+   "code": 62384,
+   "code_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "common": 0,
+   "sems": 256,
+   "top_cb": 30,
+   "top_sem": 15,
+   "total": 63568
+  },
+  "s4+fused+lean+sender+ring+tile+w2+ids+links+vhub+turn+union+x4+h1": {
+   "args": 432,
+   "args_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "bounded": false,
+   "cbs": 496,
+   "chips": [
+    63744,
+    63744,
+    63744,
+    63744
+   ],
+   "code": 62560,
+   "code_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "common": 0,
+   "sems": 256,
+   "top_cb": 30,
+   "top_sem": 15,
+   "total": 63744
+  },
+  "s4+fused+lean+sender+ring+tile+w2+ids+links+vhub+turn+union+x4+h1+fine": {
+   "args": 432,
+   "args_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "bounded": false,
+   "cbs": 496,
+   "chips": [
+    63920,
+    63920,
+    63920,
+    63920
+   ],
+   "code": 62736,
+   "code_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "common": 0,
+   "sems": 256,
+   "top_cb": 30,
+   "top_sem": 15,
+   "total": 63920
+  },
+  "s4+fused+lean+sender+ring+tile+w2+ids+links+vhub+turn+union+x4+h1+rebase": {
+   "args": 432,
+   "args_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "bounded": false,
+   "cbs": 496,
+   "chips": [
+    63728,
+    63728,
+    63728,
+    63728
+   ],
+   "code": 62544,
+   "code_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "common": 0,
+   "sems": 256,
+   "top_cb": 30,
+   "top_sem": 15,
+   "total": 63728
+  },
+  "s4+fused+lean+sender+ring+tile+w2+ids+links+vhub+turn+union+x4+h1+rebase+fine": {
+   "args": 432,
+   "args_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "bounded": false,
+   "cbs": 496,
+   "chips": [
+    63920,
+    63920,
+    63920,
+    63920
+   ],
+   "code": 62736,
+   "code_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "common": 0,
+   "sems": 256,
+   "top_cb": 30,
+   "top_sem": 15,
+   "total": 63920
+  },
+  "s4+fused+lean+sender+ring+tile+w2+ids+links+vhub+turn+union+x4+rebase": {
+   "args": 432,
+   "args_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "bounded": false,
+   "cbs": 496,
+   "chips": [
+    63376,
+    63376,
+    63376,
+    63376
+   ],
+   "code": 62192,
+   "code_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "common": 0,
+   "sems": 256,
+   "top_cb": 30,
+   "top_sem": 15,
+   "total": 63376
+  },
+  "s4+fused+lean+sender+ring+tile+w2+ids+links+vhub+turn+union+x4+rebase+fine": {
+   "args": 432,
+   "args_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "bounded": false,
+   "cbs": 496,
+   "chips": [
+    63552,
+    63552,
+    63552,
+    63552
+   ],
+   "code": 62368,
+   "code_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "common": 0,
+   "sems": 256,
+   "top_cb": 30,
+   "top_sem": 15,
+   "total": 63552
+  },
+  "s4+fused+lean+sender+ring+tile+w2+ids+links+vhub+turn+x4": {
+   "args": 432,
+   "args_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "bounded": false,
+   "cbs": 496,
+   "chips": [
+    64128,
+    64128,
+    64128,
+    64128
+   ],
+   "code": 62944,
+   "code_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "common": 0,
+   "sems": 256,
+   "top_cb": 30,
+   "top_sem": 15,
+   "total": 64128
+  },
+  "s4+fused+lean+sender+ring+tile+w2+ids+links+vhub+turn+x4+fine": {
+   "args": 432,
+   "args_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "bounded": false,
+   "cbs": 496,
+   "chips": [
+    64288,
+    64288,
+    64288,
+    64288
+   ],
+   "code": 63104,
+   "code_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "common": 0,
+   "sems": 256,
+   "top_cb": 30,
+   "top_sem": 15,
+   "total": 64288
+  },
+  "s4+fused+lean+sender+ring+tile+w2+ids+links+vhub+turn+x4+h1": {
+   "args": 432,
+   "args_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "bounded": false,
+   "cbs": 496,
+   "chips": [
+    64608,
+    64608,
+    64608,
+    64608
+   ],
+   "code": 63424,
+   "code_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "common": 0,
+   "sems": 256,
+   "top_cb": 30,
+   "top_sem": 15,
+   "total": 64608
+  },
+  "s4+fused+lean+sender+ring+tile+w2+ids+links+vhub+turn+x4+h1+fine": {
+   "args": 432,
+   "args_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "bounded": false,
+   "cbs": 496,
+   "chips": [
+    64768,
+    64768,
+    64768,
+    64768
+   ],
+   "code": 63584,
+   "code_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "common": 0,
+   "sems": 256,
+   "top_cb": 30,
+   "top_sem": 15,
+   "total": 64768
+  },
+  "s4+fused+lean+sender+ring+tile+w2+ids+links+vhub+turn+x4+h1+rebase": {
+   "args": 432,
+   "args_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "bounded": false,
+   "cbs": 496,
+   "chips": [
+    64592,
+    64592,
+    64592,
+    64592
+   ],
+   "code": 63408,
+   "code_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "common": 0,
+   "sems": 256,
+   "top_cb": 30,
+   "top_sem": 15,
+   "total": 64592
+  },
+  "s4+fused+lean+sender+ring+tile+w2+ids+links+vhub+turn+x4+h1+rebase+fine": {
+   "args": 432,
+   "args_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "bounded": false,
+   "cbs": 496,
+   "chips": [
+    64768,
+    64768,
+    64768,
+    64768
+   ],
+   "code": 63584,
+   "code_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "common": 0,
+   "sems": 256,
+   "top_cb": 30,
+   "top_sem": 15,
+   "total": 64768
+  },
+  "s4+fused+lean+sender+ring+tile+w2+ids+links+vhub+turn+x4+rebase": {
+   "args": 432,
+   "args_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "bounded": false,
+   "cbs": 496,
+   "chips": [
+    64112,
+    64112,
+    64112,
+    64112
+   ],
+   "code": 62928,
+   "code_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "common": 0,
+   "sems": 256,
+   "top_cb": 30,
+   "top_sem": 15,
+   "total": 64112
+  },
+  "s4+fused+lean+sender+ring+tile+w2+ids+links+vhub+turn+x4+rebase+fine": {
+   "args": 432,
+   "args_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "bounded": false,
+   "cbs": 496,
+   "chips": [
+    64272,
+    64272,
+    64272,
+    64272
+   ],
+   "code": 63088,
+   "code_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "common": 0,
+   "sems": 256,
+   "top_cb": 30,
+   "top_sem": 15,
+   "total": 64272
+  },
+  "s4+fused+lean+sender+ring+tile+w2+ids+links+vhub+union": {
+   "args": 400,
+   "args_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "bounded": false,
+   "cbs": 496,
+   "chips": [
+    62912,
+    62912,
+    62912,
+    62912
+   ],
+   "code": 61760,
+   "code_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "common": 0,
+   "sems": 256,
+   "top_cb": 30,
+   "top_sem": 15,
+   "total": 62912
+  },
+  "s4+fused+lean+sender+ring+tile+w2+ids+links+vhub+union+fine": {
+   "args": 400,
+   "args_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "bounded": false,
+   "cbs": 496,
+   "chips": [
+    63104,
+    63104,
+    63104,
+    63104
+   ],
+   "code": 61952,
+   "code_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "common": 0,
+   "sems": 256,
+   "top_cb": 30,
+   "top_sem": 15,
+   "total": 63104
+  },
+  "s4+fused+lean+sender+ring+tile+w2+ids+links+vhub+union+h1": {
+   "args": 400,
+   "args_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "bounded": false,
+   "cbs": 496,
+   "chips": [
+    63408,
+    63408,
+    63408,
+    63408
+   ],
+   "code": 62256,
+   "code_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "common": 0,
+   "sems": 256,
+   "top_cb": 30,
+   "top_sem": 15,
+   "total": 63408
+  },
+  "s4+fused+lean+sender+ring+tile+w2+ids+links+vhub+union+h1+fine": {
+   "args": 400,
+   "args_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "bounded": false,
+   "cbs": 496,
+   "chips": [
+    63664,
+    63664,
+    63664,
+    63664
+   ],
+   "code": 62512,
+   "code_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "common": 0,
+   "sems": 256,
+   "top_cb": 30,
+   "top_sem": 15,
+   "total": 63664
+  },
+  "s4+fused+lean+sender+ring+tile+w2+ids+links+vhub+union+h1+rebase": {
+   "args": 400,
+   "args_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "bounded": false,
+   "cbs": 496,
+   "chips": [
+    63392,
+    63392,
+    63392,
+    63392
+   ],
+   "code": 62240,
+   "code_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "common": 0,
+   "sems": 256,
+   "top_cb": 30,
+   "top_sem": 15,
+   "total": 63392
+  },
+  "s4+fused+lean+sender+ring+tile+w2+ids+links+vhub+union+h1+rebase+fine": {
+   "args": 400,
+   "args_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "bounded": false,
+   "cbs": 496,
+   "chips": [
+    63632,
+    63632,
+    63632,
+    63632
+   ],
+   "code": 62480,
+   "code_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "common": 0,
+   "sems": 256,
+   "top_cb": 30,
+   "top_sem": 15,
+   "total": 63632
+  },
+  "s4+fused+lean+sender+ring+tile+w2+ids+links+vhub+union+rebase": {
+   "args": 400,
+   "args_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "bounded": false,
+   "cbs": 496,
+   "chips": [
+    62896,
+    62896,
+    62896,
+    62896
+   ],
+   "code": 61744,
+   "code_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "common": 0,
+   "sems": 256,
+   "top_cb": 30,
+   "top_sem": 15,
+   "total": 62896
+  },
+  "s4+fused+lean+sender+ring+tile+w2+ids+links+vhub+union+rebase+fine": {
+   "args": 400,
+   "args_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "bounded": false,
+   "cbs": 496,
+   "chips": [
+    63104,
+    63104,
+    63104,
+    63104
+   ],
+   "code": 61952,
+   "code_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "common": 0,
+   "sems": 256,
+   "top_cb": 30,
+   "top_sem": 15,
+   "total": 63104
+  },
+  "s4+fused+lean+sender+ring+tile+w2+ids+links+vhub+union+x4": {
+   "args": 400,
+   "args_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "bounded": false,
+   "cbs": 496,
+   "chips": [
+    63024,
+    63024,
+    63024,
+    63024
+   ],
+   "code": 61872,
+   "code_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "common": 0,
+   "sems": 256,
+   "top_cb": 30,
+   "top_sem": 15,
+   "total": 63024
+  },
+  "s4+fused+lean+sender+ring+tile+w2+ids+links+vhub+union+x4+fine": {
+   "args": 400,
+   "args_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "bounded": false,
+   "cbs": 496,
+   "chips": [
+    63216,
+    63216,
+    63216,
+    63216
+   ],
+   "code": 62064,
+   "code_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "common": 0,
+   "sems": 256,
+   "top_cb": 30,
+   "top_sem": 15,
+   "total": 63216
+  },
+  "s4+fused+lean+sender+ring+tile+w2+ids+links+vhub+union+x4+h1": {
+   "args": 400,
+   "args_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "bounded": false,
+   "cbs": 496,
+   "chips": [
+    63520,
+    63520,
+    63520,
+    63520
+   ],
+   "code": 62368,
+   "code_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "common": 0,
+   "sems": 256,
+   "top_cb": 30,
+   "top_sem": 15,
+   "total": 63520
+  },
+  "s4+fused+lean+sender+ring+tile+w2+ids+links+vhub+union+x4+h1+fine": {
+   "args": 400,
+   "args_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "bounded": false,
+   "cbs": 496,
+   "chips": [
+    63776,
+    63776,
+    63776,
+    63776
+   ],
+   "code": 62624,
+   "code_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "common": 0,
+   "sems": 256,
+   "top_cb": 30,
+   "top_sem": 15,
+   "total": 63776
+  },
+  "s4+fused+lean+sender+ring+tile+w2+ids+links+vhub+union+x4+h1+rebase": {
+   "args": 400,
+   "args_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "bounded": false,
+   "cbs": 496,
+   "chips": [
+    63504,
+    63504,
+    63504,
+    63504
+   ],
+   "code": 62352,
+   "code_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "common": 0,
+   "sems": 256,
+   "top_cb": 30,
+   "top_sem": 15,
+   "total": 63504
+  },
+  "s4+fused+lean+sender+ring+tile+w2+ids+links+vhub+union+x4+h1+rebase+fine": {
+   "args": 400,
+   "args_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "bounded": false,
+   "cbs": 496,
+   "chips": [
+    63744,
+    63744,
+    63744,
+    63744
+   ],
+   "code": 62592,
+   "code_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "common": 0,
+   "sems": 256,
+   "top_cb": 30,
+   "top_sem": 15,
+   "total": 63744
+  },
+  "s4+fused+lean+sender+ring+tile+w2+ids+links+vhub+union+x4+rebase": {
+   "args": 400,
+   "args_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "bounded": false,
+   "cbs": 496,
+   "chips": [
+    63008,
+    63008,
+    63008,
+    63008
+   ],
+   "code": 61856,
+   "code_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "common": 0,
+   "sems": 256,
+   "top_cb": 30,
+   "top_sem": 15,
+   "total": 63008
+  },
+  "s4+fused+lean+sender+ring+tile+w2+ids+links+vhub+union+x4+rebase+fine": {
+   "args": 400,
+   "args_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "bounded": false,
+   "cbs": 496,
+   "chips": [
+    63216,
+    63216,
+    63216,
+    63216
+   ],
+   "code": 62064,
+   "code_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "common": 0,
+   "sems": 256,
+   "top_cb": 30,
+   "top_sem": 15,
+   "total": 63216
+  },
+  "s4+fused+lean+sender+ring+tile+w2+ids+links+vhub+x4": {
+   "args": 400,
+   "args_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "bounded": false,
+   "cbs": 496,
+   "chips": [
+    63728,
+    63728,
+    63728,
+    63728
+   ],
+   "code": 62576,
+   "code_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "common": 0,
+   "sems": 256,
+   "top_cb": 30,
+   "top_sem": 15,
+   "total": 63728
+  },
+  "s4+fused+lean+sender+ring+tile+w2+ids+links+vhub+x4+fine": {
+   "args": 400,
+   "args_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "bounded": false,
+   "cbs": 496,
+   "chips": [
+    63904,
+    63904,
+    63904,
+    63904
+   ],
+   "code": 62752,
+   "code_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "common": 0,
+   "sems": 256,
+   "top_cb": 30,
+   "top_sem": 15,
+   "total": 63904
+  },
+  "s4+fused+lean+sender+ring+tile+w2+ids+links+vhub+x4+h1": {
+   "args": 400,
+   "args_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "bounded": false,
+   "cbs": 496,
+   "chips": [
+    64352,
+    64352,
+    64352,
+    64352
+   ],
+   "code": 63200,
+   "code_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "common": 0,
+   "sems": 256,
+   "top_cb": 30,
+   "top_sem": 15,
+   "total": 64352
+  },
+  "s4+fused+lean+sender+ring+tile+w2+ids+links+vhub+x4+h1+fine": {
+   "args": 400,
+   "args_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "bounded": false,
+   "cbs": 496,
+   "chips": [
+    64560,
+    64560,
+    64560,
+    64560
+   ],
+   "code": 63408,
+   "code_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "common": 0,
+   "sems": 256,
+   "top_cb": 30,
+   "top_sem": 15,
+   "total": 64560
+  },
+  "s4+fused+lean+sender+ring+tile+w2+ids+links+vhub+x4+h1+rebase": {
+   "args": 400,
+   "args_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "bounded": false,
+   "cbs": 496,
+   "chips": [
+    64352,
+    64352,
+    64352,
+    64352
+   ],
+   "code": 63200,
+   "code_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "common": 0,
+   "sems": 256,
+   "top_cb": 30,
+   "top_sem": 15,
+   "total": 64352
+  },
+  "s4+fused+lean+sender+ring+tile+w2+ids+links+vhub+x4+h1+rebase+fine": {
+   "args": 400,
+   "args_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "bounded": false,
+   "cbs": 496,
+   "chips": [
+    64560,
+    64560,
+    64560,
+    64560
+   ],
+   "code": 63408,
+   "code_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "common": 0,
+   "sems": 256,
+   "top_cb": 30,
+   "top_sem": 15,
+   "total": 64560
+  },
+  "s4+fused+lean+sender+ring+tile+w2+ids+links+vhub+x4+rebase": {
+   "args": 400,
+   "args_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "bounded": false,
+   "cbs": 496,
+   "chips": [
+    63712,
+    63712,
+    63712,
+    63712
+   ],
+   "code": 62560,
+   "code_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "common": 0,
+   "sems": 256,
+   "top_cb": 30,
+   "top_sem": 15,
+   "total": 63712
+  },
+  "s4+fused+lean+sender+ring+tile+w2+ids+links+vhub+x4+rebase+fine": {
+   "args": 400,
+   "args_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "bounded": false,
+   "cbs": 496,
+   "chips": [
+    63904,
+    63904,
+    63904,
+    63904
+   ],
+   "code": 62752,
+   "code_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "common": 0,
+   "sems": 256,
+   "top_cb": 30,
+   "top_sem": 15,
+   "total": 63904
+  },
+  "s4+fused+lean+sender+ring+tile+w2+rect+one+join+link+two+union+x4+h1+rebase": {
+   "args": 432,
+   "args_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "bounded": false,
+   "cbs": 496,
+   "chips": [
+    69328,
+    69328,
+    69328,
+    69328
+   ],
+   "code": 68144,
+   "code_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "common": 0,
+   "sems": 256,
+   "top_cb": 30,
+   "top_sem": 15,
+   "total": 69328
+  },
+  "s4+fused+lean+sender+ring+tile+w2+rect+one+join+link+union+x4+h1+rebase+fine": {
+   "args": 432,
+   "args_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "bounded": false,
+   "cbs": 496,
+   "chips": [
+    68960,
+    68960,
+    68960,
+    68960
+   ],
+   "code": 67776,
+   "code_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "common": 0,
+   "sems": 256,
+   "top_cb": 30,
+   "top_sem": 15,
+   "total": 68960
+  },
+  "s4+fused+lean+sender+ring+w2+one+join+link+two+union+x4+h1+rebase": {
+   "args": 480,
+   "args_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "bounded": false,
+   "cbs": 496,
+   "chips": [
+    69376,
+    69376,
+    69376,
+    69376
+   ],
+   "code": 68144,
+   "code_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "common": 0,
+   "sems": 256,
+   "top_cb": 30,
+   "top_sem": 15,
+   "total": 69376
+  },
+  "s4+fused+lean+sender+ring+w2+one+join+link+union+x4+h1+rebase+fine": {
+   "args": 480,
+   "args_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "bounded": false,
+   "cbs": 496,
+   "chips": [
+    69008,
+    69008,
+    69008,
+    69008
+   ],
+   "code": 67776,
+   "code_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "common": 0,
+   "sems": 256,
+   "top_cb": 30,
+   "top_sem": 15,
+   "total": 69008
+  },
+  "s4+tile+w2+ids+links+vhub+one+join+link+two+union+x4+h1+rebase": {
+   "args": 480,
+   "args_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "bounded": false,
+   "cbs": 512,
+   "chips": [
+    69392,
+    69392,
+    69392,
+    69392
+   ],
+   "code": 68144,
+   "code_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "common": 0,
+   "sems": 256,
+   "top_cb": 31,
+   "top_sem": 15,
+   "total": 69392
+  },
+  "s4+tile+w2+ids+links+vhub+one+join+link+union+x4+h1+rebase+fine": {
+   "args": 480,
+   "args_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "bounded": false,
+   "cbs": 512,
+   "chips": [
+    69024,
+    69024,
+    69024,
+    69024
+   ],
+   "code": 67776,
+   "code_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "common": 0,
+   "sems": 256,
+   "top_cb": 31,
+   "top_sem": 15,
+   "total": 69024
+  },
+  "scan+tile+w2+ids+links+vhub+one+join+link+two+union+x4+h1+rebase": {
+   "args": 480,
+   "args_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "bounded": false,
+   "cbs": 512,
+   "chips": [
+    69360,
+    69360,
+    69360,
+    69360
+   ],
+   "code": 68144,
+   "code_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "common": 0,
+   "sems": 224,
+   "top_cb": 31,
+   "top_sem": 13,
+   "total": 69360
+  },
+  "scan+tile+w2+ids+links+vhub+one+join+link+union+x4+h1+rebase+fine": {
+   "args": 480,
+   "args_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "bounded": false,
+   "cbs": 512,
+   "chips": [
+    68992,
+    68992,
+    68992,
+    68992
+   ],
+   "code": 67776,
+   "code_by": [
+    "route_hub_kernel.ncrisc",
+    "route_hub_kernel.brisc",
+    "route_hub_kernel.trisc0/trisc1/trisc2"
+   ],
+   "common": 0,
+   "sems": 224,
+   "top_cb": 31,
+   "top_sem": 13,
+   "total": 68992
+  }
+ },
+ "rows": 5,
+ "sources": {
+  "b1/fused_ops/gdn_rows/op.py": "df1e543c7c583a402b59a27c0c62fce7",
+  "b1/route_reduce.py": "f05c7806ed98296564c518d31cf0031d",
+  "b1/unified_kernels/route_hub.hpp": "2891f4dd7674c1a9018102f1e348e14a",
+  "b1/unified_kernels/route_reduce.hpp": "ba8690525459957572730de2e70c4abe",
+  "b1/unified_kernels/route_rows.hpp": "d9a7dcf79e75c360cc8b821e0eedd348"
+ }
+}

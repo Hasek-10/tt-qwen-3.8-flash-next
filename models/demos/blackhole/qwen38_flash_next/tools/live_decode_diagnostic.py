@@ -445,6 +445,17 @@ class Qwen38BF4ConsumerCompatibility:
         return {"key": self.key, **self._payload()}
 
 
+# The builder's expert residencies a preparation may ask for.  "resident" is the served build: every routed expert pair
+# on the devices.  "streamed" builds the same model without them (the builder's single-slot streamer, never read): the
+# chat server's persistent decode, whose launches bring their own quarter-expert layout, which does not fit in DRAM
+# beside the resident pairs (persistent/SERVING.md).
+EXPERT_RESIDENCIES = ("resident", "streamed")
+STREAMED_CORPUS_REFUSAL = (
+    "a CPU-staged BF4 corpus is bound for the resident builds (its compatibility record and its resident owner); a "
+    "streamed build reads the production BF4 cache under the routed-BF4 root"
+)
+
+
 @dataclass(frozen=True)
 class Qwen38PreparedLiveDecodeDiagnostic:
     """All CPU-verified inputs needed at the already-open mesh boundary."""
@@ -464,9 +475,15 @@ class Qwen38PreparedLiveDecodeDiagnostic:
     artifact_signatures: Mapping[Path, FileSignature] | None = None
     bf4_consumer_compatibility: Qwen38BF4ConsumerCompatibility | None = None
 
+    def __post_init__(self) -> None:
+        if self.expert_residency not in EXPERT_RESIDENCIES:
+            raise ValueError(f"expert_residency must be one of {EXPERT_RESIDENCIES}, got {self.expert_residency!r}")
+        if self.expert_residency != "resident" and self.corpus is not None:
+            raise ValueError(STREAMED_CORPUS_REFUSAL)
+
     @property
     def runtime_profile(self) -> str:
-        return f"resident-c{self.qsa_cache_capacity}"
+        return f"{self.expert_residency}-c{self.qsa_cache_capacity}"
 
     def summary(self) -> dict[str, Any]:
         return {
@@ -509,6 +526,7 @@ def prepare_live_decode_diagnostic(
     bf4_corpus_verification: Path | None = None,
     bf4_producer: Mapping[str, Any] | None = None,
     marker: Marker | None = None,
+    expert_residency: str = "resident",
 ) -> Qwen38PreparedLiveDecodeDiagnostic:
     """Bind every software input before the caller opens its mesh.
 
@@ -516,7 +534,8 @@ def prepare_live_decode_diagnostic(
     head and its extension); the extension must be the one this interpreter loaded.  ``physical_ids`` is the order
     the host's mesh opens in (the hardware profile's route).  ``bf4_corpus_root`` with its verification record binds
     a CPU-staged corpus; without it the production cache under ``routed_bf4_scratch_root`` is used and filled on
-    the first start.
+    the first start.  ``expert_residency`` (``EXPERT_RESIDENCIES``) is the builder's: ``"streamed"`` prepares a build
+    without the resident expert pairs and takes no corpus.
     """
 
     _require_hex(tt_metal_sha, 40, "tt_metal_sha")
@@ -526,6 +545,10 @@ def prepare_live_decode_diagnostic(
         raise ValueError(f"allocated_context must be one of {RESIDENT_QSA_CACHE_CAPACITIES}, got {allocated_context!r}")
     if (bf4_corpus_root is None) != (bf4_corpus_verification is None):
         raise ValueError("a BF4 corpus needs both its root and its verification record")
+    if expert_residency not in EXPERT_RESIDENCIES:
+        raise ValueError(f"expert_residency must be one of {EXPERT_RESIDENCIES}, got {expert_residency!r}")
+    if expert_residency != "resident" and bf4_corpus_root is not None:
+        raise ValueError(STREAMED_CORPUS_REFUSAL)
 
     runtime_path = Path(runtime_extension).resolve(strict=True)
     loaded_extension = Path(ttnn._ttnn.__file__).resolve(strict=True)
@@ -584,6 +607,7 @@ def prepare_live_decode_diagnostic(
         runtime_sha256=runtime_sha256,
         tt_metal_sha=tt_metal_sha,
         qsa_cache_capacity=allocated_context,
+        expert_residency=expert_residency,
         corpus=corpus,
         artifact_signatures=signatures,
         bf4_consumer_compatibility=compatibility,

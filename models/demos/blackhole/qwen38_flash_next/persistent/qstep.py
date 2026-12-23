@@ -22,6 +22,7 @@ What differs from stage 1 (qlayer.py):
 
 from __future__ import annotations
 
+import os
 import argparse
 import dataclasses
 import json
@@ -45,7 +46,14 @@ from models.demos.blackhole.qwen38_flash_next.persistent.qattn import bf16_bytes
 from models.demos.blackhole.qwen38_flash_next.ttnn.fused import gr_fold
 from models.demos.blackhole.qwen38_flash_next.ttnn.fused import program as fp
 
-N_QSA = 12
+def ring_slots(env=os.environ) -> int:
+    """The QSA rings in hub 2's region: the twelve backbone QSA layers', and with ``PERSIST_MTP_LAUNCH=1`` a thirteenth for the MTP layer's
+    (opt-in: the default region, and every build's binaries and layout, are the twelve's)."""
+
+    return 13 if env.get("PERSIST_MTP_LAUNCH") == "1" else 12
+
+
+N_QSA = ring_slots()
 QC, QH = dict(qcore.QC), dict(qcore.QH)
 QH.update(XIN=QH["OUT"] + 4096)
 QH.update(XQ=QH["XIN"] + 4 * 1280)
@@ -117,12 +125,77 @@ def geometry(geo, hub2):
     return dataclasses.replace(geo, ctrl=hub2, ctrl_noc=nm[hub2], rects=rects)
 
 
+GAP_COLUMNS = (8, 9)  # Blackhole's NoC-0 columns between the two runs of Tensix columns: none of their cores is a Tensix core
+
+
+def streamer_rects(geo):
+    """Shrink disjoint QSA rectangles to streamers, preserving physical multicast counts and hub exclusions."""
+    active = {tuple(geo.noc[c]) for c in geo.streamers}
+    logical = {tuple(p) for p in geo.noc.values()}
+    result = []
+    seen = set()
+    for x0, y0, x1, y1, _, loop in merged_rects(geo.rects):
+        targets = {(x, y) for x, y in active if x0 <= x <= x1 and y0 <= y <= y1}
+        if not targets:
+            continue
+        xs, ys = zip(*targets)
+        left, right, top, bottom = min(xs), max(xs), min(ys), max(ys)
+        covered = {(x, y) for x, y in logical if left <= x <= right and top <= y <= bottom}
+        if loop or seen & covered or tuple(geo.ctrl_noc) in covered:
+            raise ValueError("overlapping QSA destinations or hub loopback")
+        seen |= covered
+        result.append((left, top, right, bottom, len(covered), 0))
+    if not active or not active <= seen:
+        raise ValueError("missing QSA streamers")
+    return result
+
+
+def merged_rects(rects) -> list[tuple]:
+    """``geometry``'s rectangles (NoC-0 corners, cores, loopback) with every two that span the same NoC rows and lie side by
+    side, or apart only by GAP_COLUMNS, made one: the same Tensix cores in fewer rectangles.  The NoC delivers a multicast to
+    the Tensix cores of its rectangle alone and counts their acknowledgements, so a rectangle over the gap reaches its parts'
+    cores, whose count it carries.  The QSA hub's four (logical columns 0 to 4, column 5 rows 0 to 7, column 6, columns 7 to
+    10) become three: column 6 and columns 7 to 10 are apart only by the gap.  The order is the rectangles' own, a merged one
+    at its first part's place."""
+
+    out = [tuple(r) for r in rects]
+    for x0, y0, x1, y1, _, _ in out:
+        if x0 > x1 or y0 > y1:
+            raise RuntimeError(f"a rectangle's corners are not in order: {(x0, y0, x1, y1)}")
+    merged = True
+    while merged:
+        merged = False
+        for i, j in ((i, j) for i in range(len(out)) for j in range(len(out)) if i != j):
+            a, b = out[i], out[j]
+            if (a[1], a[3]) == (b[1], b[3]) and a[2] < b[0] and set(range(a[2] + 1, b[0])) <= set(GAP_COLUMNS):
+                out[min(i, j)] = (a[0], a[1], b[2], a[3], a[4] + b[4], a[5] | b[5])
+                del out[max(i, j)]
+                merged = True
+                break
+    for x0, y0, x1, y1, dests, _ in out:
+        if dests != sum(x not in GAP_COLUMNS for x in range(x0, x1 + 1)) * (y1 - y0 + 1):
+            raise RuntimeError(f"rectangle {(x0, y0, x1, y1)} holds {dests} cores, not its Tensix columns times its rows")
+    if sum(r[4] for r in out) != sum(r[4] for r in rects):
+        raise RuntimeError("the merged rectangles do not hold the same cores")
+    return out
+
+
 def all_kept(position: int, k: int) -> bool:
     """qc_common.h's qc_all_kept: the scored slots (32 a key tile row, ceil(complete / 32) rows) are at most K, so every complete
     block is kept and the launch skips the selection's rounds."""
 
     complete = (position + 1) // 4
     return -(-complete // 32) * 32 <= k
+
+
+# The position on the device (kernels/qc_common.h): the hub's argument 7, and a streamer's "tile rows here" word.
+POS_DEVICE, ROWS_DERIVED = 0xFFFFFFFF, 0x80000000
+
+
+def position_rows_max(tile_rows: int) -> int:
+    """The most key tile rows a streamer scores when it derives them: r = rank + 4 (core + 40 k) < tile_rows."""
+
+    return -(-tile_rows // (fl.RING * fl.S)) if tile_rows else 0
 
 
 def plan_rows(tile_rows: int) -> list[list[list[int]]]:
@@ -195,16 +268,32 @@ class QsaStep:
         self.mesh, self.base, self.layers, self.fixed = mesh, base, list(layers), fixed
         self.hub2 = second_hub(geo)
         self.geo = geometry(geo, self.hub2)
+        # True: the hub multicasts to merged_rects(geo.rects), the same cores in three rectangles in place of four (hub_rects);
+        # its runtime arguments alone change, so every build keeps its binaries.  The R-row launch takes its rectangles from
+        # these arguments (b1/fused_ops/qsa_rows/op.py).
+        self.three_rects = False
+        self.tight_rects = None
         self.cos, self.sin = cos_table, sin_table
         # the two arrival counters: the route launch's own addresses on this hub's core when given (no L1 is taken), zeroed in reset()
         self.sems = None if sem_addrs else [ttnn.create_global_semaphore(mesh, bench.crs([self.hub2]), 0) for _ in range(2)]
         self.sem_addrs = list(sem_addrs) if sem_addrs else [int(ttnn.get_global_semaphore_address(s)) for s in self.sems]
         self.enabled = True
+        # Where the launch takes its position (SERVING.md 5.1).  "args": the launch's runtime arguments, rebuilt every token.
+        # "device": the QSA hub reads ``position_tensor`` (a UINT32 [1,1,1,1] scalar a chip, production's
+        # ``state.position.scalar``) at the launch's start and the streamers derive their key rows from the count it sends,
+        # so the arguments depend on the position modulo 4 alone and a trace replays inside its residue class.  With
+        # QWEN38_QSA_POS=device the harness keeps a scalar of its own and writes the position into it before a token's launches.
+        self.position_source, self.position_tensor, self._own_position, self._position_written = "args", None, False, None
+        if os.environ.get("QWEN38_QSA_POS", "") == "device":
+            self.position_tensor = ttnn.from_torch(torch.zeros((1, 1, 1, 1), dtype=torch.int32), dtype=ttnn.uint32, layout=ttnn.ROW_MAJOR_LAYOUT,
+                                                   device=mesh, memory_config=ttnn.DRAM_MEMORY_CONFIG, mesh_mapper=ttnn.ReplicateTensorToMesh(mesh))
+            self.position_source, self._own_position = "device", True
         self.zeros = ttnn.from_torch(torch.zeros((1, 1, 32, 512), dtype=torch.bfloat16), dtype=ttnn.bfloat16, layout=ttnn.ROW_MAJOR_LAYOUT, device=mesh,
                                      memory_config=ttnn.DRAM_MEMORY_CONFIG, mesh_mapper=ttnn.ReplicateTensorToMesh(mesh))
         self.out = osh.upload_sharded(mesh, torch.zeros((1, 1, 1, 2560)))
         self._out_topology = self.out.tensor_topology()
         self.strips, self.w1, self.eps, self.wstore = {}, {}, None, None
+        self.strip_for = {}  # slot -> the layer whose strip the slot's launch reads (the diagnostic's hybrid controls; default the slot's own)
         self._mhz = {}
         self._mats = {}  # layer -> (the four chips' projection rows, the output projection), float32, for the checks
         self.launches = 0
@@ -222,6 +311,7 @@ class QsaStep:
             self.w1[layer] = {name: 1.0 + f64(getattr(w, name)) for name in ("index_q_norm", "index_k_norm", "q_norm", "k_norm")}
             self.eps = float(w.rms_norm_eps)
             tiles.append(weight_tile(w))
+        self._tiles = list(tiles)
         tiles += [np.zeros(1024, np.float32)] * (N_QSA - len(tiles))
         self.wstore = ttnn.from_torch(torch.from_numpy(np.stack(tiles)).reshape(1, 1, N_QSA, 1024), dtype=ttnn.float32, layout=ttnn.ROW_MAJOR_LAYOUT,
                                       device=self.mesh, memory_config=ttnn.DRAM_MEMORY_CONFIG, mesh_mapper=ttnn.ReplicateTensorToMesh(self.mesh))
@@ -230,25 +320,78 @@ class QsaStep:
                 raise RuntimeError(f"{name} is not 64-byte aligned in DRAM")
         self.reset()
 
-    def reset(self):
-        """The second hub's region and the streamers' regions as a first launch needs them (zeros; the constants)."""
+    def add_layer(self, layer: int) -> int:
+        """The MTP layer's launch (opt-in, ``PERSIST_MTP_LAUNCH=1``, which gives the region a thirteenth ring): its strip, its norms' weights and
+        its rotation tile are put beside the twelve's, in place (the weight store keeps its address).  -> its index q."""
+
+        if len(self.layers) >= N_QSA:
+            raise RuntimeError(f"all {N_QSA} QSA ring slots are taken (PERSIST_MTP_LAUNCH=1 makes thirteen)")
+        if layer in self.layers:
+            raise RuntimeError(f"layer {layer} is already a QSA launch layer")
+        strip = qlayer.load_strip(self.mesh, layer, self.fixed)
+        w = strip["weights"].w
+        self.layers.append(layer)
+        self.strips[layer] = strip
+        self.w1[layer] = {name: 1.0 + f64(getattr(w, name)) for name in ("index_q_norm", "index_k_norm", "q_norm", "k_norm")}
+        self._tiles.append(weight_tile(w))
+        tiles = self._tiles + [np.zeros(1024, np.float32)] * (N_QSA - len(self._tiles))
+        host = ttnn.from_torch(torch.from_numpy(np.stack(tiles)).reshape(1, 1, N_QSA, 1024), dtype=ttnn.float32, layout=ttnn.ROW_MAJOR_LAYOUT,
+                               mesh_mapper=ttnn.ReplicateTensorToMesh(self.mesh))
+        ttnn.copy_host_to_device_tensor(host, self.wstore)
+        return len(self.layers) - 1
+
+    def reset(self, *, writer=None, keep_rings: bool = False):
+        """The second hub's region and the streamers' regions as a first launch needs them (zeros; the constants).  ``keep_rings``: the
+        second hub's rings (the tail rows of every layer) are left as they are, everything else is written again."""
 
         if bench.MOCK:
             return
+        emit = writer or write
+        geo = self.geo
+        zeros = QH["RING"] if keep_rings else QH["REGION"]
+        for d in geo.device_ids:
+            emit(d, geo.ctrl_noc, self.base, bytes(zeros))
+            emit(d, geo.ctrl_noc, self.base + QH["ONES"], self.hub_ones())
+            for address in self.sem_addrs:
+                emit(d, geo.ctrl_noc, address, bytes(4))
+            for core in geo.streamers:
+                emit(d, geo.noc[core], self.base, bytes(QC["REGION"]))
+                emit(d, geo.noc[core], self.base + QC["Q"] + 48 * 64, self.unit_tile())
+                emit(d, geo.noc[core], self.base + QC["ONES"], self.streamer_ones())
+
+    @staticmethod
+    def hub_ones() -> bytes:
         ones = np.zeros((4, 16, 16), np.float32)
         ones[:, 0] = 1.0
+        return bf16_bytes(ones.reshape(-1)) + bytes(2048)
+
+    @staticmethod
+    def unit_tile() -> bytes:
         unit = np.zeros(32, np.float32)
         unit[0] = 1.0
-        geo = self.geo
+        return bf16_bytes(unit)
+
+    @staticmethod
+    def streamer_ones() -> bytes:
+        return bf16_bytes(np.ones(1024, np.float32))
+
+    def clobbered(self) -> tuple[int, int]:
+        """(cores whose constants are not as ``reset`` wrote them, cores checked): the second hub's ones tile and each streamer's ones and unit
+        tiles, read back.  Programs that ran in between and used these cores' free L1 (the range of the route hub's region tensor is free on
+        every core but the route hub's) overwrite them."""
+
+        if bench.MOCK:
+            return 0, 0
+        geo, bad, total = self.geo, 0, 0
+        hub, unit, ones = self.hub_ones(), self.unit_tile(), self.streamer_ones()
         for d in geo.device_ids:
-            write(d, geo.ctrl_noc, self.base, bytes(QH["REGION"]))
-            write(d, geo.ctrl_noc, self.base + QH["ONES"], bf16_bytes(ones.reshape(-1)) + bytes(2048))
-            for address in self.sem_addrs:
-                write(d, geo.ctrl_noc, address, bytes(4))
+            total += 1
+            bad += read(d, geo.ctrl_noc, self.base + QH["ONES"], len(hub)) != hub
             for core in geo.streamers:
-                write(d, geo.noc[core], self.base, bytes(QC["REGION"]))
-                write(d, geo.noc[core], self.base + QC["Q"] + 48 * 64, bf16_bytes(unit))
-                write(d, geo.noc[core], self.base + QC["ONES"], bf16_bytes(np.ones(1024, np.float32)))
+                total += 1
+                bad += (read(d, geo.noc[core], self.base + QC["ONES"], len(ones)) != ones
+                        or read(d, geo.noc[core], self.base + QC["Q"] + 48 * 64, len(unit)) != unit)
+        return int(bad), total
 
     def mats(self, layer: int):
         if layer not in self._mats:
@@ -274,6 +417,23 @@ class QsaStep:
         return self._plans[tile_rows]
 
     # ---- the program
+    def hub_rects(self) -> list[tuple]:
+        """The hub's multicast rectangles (NoC-0 corners, cores, loopback): ``geo.rects``, or with ``three_rects`` the same cores
+        in merged_rects' three."""
+
+        if getattr(self, "tight_rects", None) is not None:
+            return self.tight_rects
+        return merged_rects(self.geo.rects) if self.three_rects else list(self.geo.rects)
+
+    def write_position(self, position: int):
+        """Refresh the private scalar for replay without rebuilding the QSA launch."""
+        if not self._own_position:
+            raise RuntimeError("cannot write an externally owned position")
+        host = ttnn.from_torch(torch.full((1, 1, 1, 1), position, dtype=torch.int32), dtype=ttnn.uint32, layout=ttnn.ROW_MAJOR_LAYOUT,
+                               mesh_mapper=ttnn.ReplicateTensorToMesh(self.mesh))
+        ttnn.copy_host_to_device_tensor(host, self.position_tensor)
+        self._position_written = position
+
     def pieces(self, q: int, position: int, cache, keys, block, *, ids=None, sem0: int = 0, ring: int | None = None, handoff=None):
         """The launch's parts, before the fabric connections and the program: what ``program`` assembles into this launch, and
         the fused attention_route launch (b1/fused_ops/attention_route) assembles with the route's.
@@ -286,12 +446,20 @@ class QsaStep:
 
         ids = {"K": K_CB, "QI": QI_CB, "OUT": OUT_CB, "IN": IN_CB, "T": T_CB, "Q": Q_CB, "E": E_CB, "ONES": ONES_CB, "MASK": MASK_CB, "F": F_CB,
                "ACT": ACT_CB, **(ids or {})}
-        geo, strip = self.geo, self.strips[self.layers[q]]
+        geo, strip = self.geo, self.strips[self.strip_for.get(q, self.layers[q])]
         ring = strip["ring"] if ring is None else ring
         complete = (position + 1) // 4
         tail_rows = position + 1 - 4 * complete
         completing = int(position % 4 == 3)
-        rows_plan = self.rows_plan(-(-complete // 32))
+        device = self.position_source == "device"
+        if device:
+            if self.position_tensor is None:
+                raise RuntimeError("position_source is 'device' and no position_tensor is set")
+            if position_rows_max(-(-complete // 32)) > qcore.MAX_ROWS:
+                raise RuntimeError(f"position {position}: a streamer would score more than {qcore.MAX_ROWS} key tile rows")
+            if self._own_position and self._position_written != position:  # the harness's scalar: production's advances on the device
+                self.write_position(position)
+        rows_plan = None if device else self.rows_plan(-(-complete // 32))
         st, ctrl = osh.merged(geo.streamers), bench.crs([geo.ctrl])
         full = ttnn.CoreRangeSet([ttnn.CoreRange(ttnn.CoreCoord(0, 0), ttnn.CoreCoord(geo.grid[0] - 1, geo.grid[1] - 1))])
         sreg = hub = self.base
@@ -310,12 +478,16 @@ class QsaStep:
         semaphores = [fp.semaphore_descriptor(sem0, full), fp.semaphore_descriptor(sem0 + 1, full)]
         payload = int(ttnn.get_tt_fabric_max_payload_size_bytes()) // 64 * 64
         front = [("FRONT", "1"), ("STEP", "1")]
+        hub_rects = self.hub_rects()
         rects = []
-        for x0, y0, x1, y1, dests, loop in geo.rects:
+        for x0, y0, x1, y1, dests, loop in hub_rects:
             rects += [*fp.multicast_corners(x0, y0, x1, y1, noc=fp.WRITER_NOC), dests, loop]
         eps_bits = struct.unpack("<I", struct.pack("<f", self.eps))[0]
-        front_args = [position, cache.buffer_address(), keys.buffer_address(), self.cos.buffer_address(), self.sin.buffer_address(), self.wstore.buffer_address(),
+        front_args = [self.position_tensor.buffer_address() if device else position,  # the position, or where the hub reads it
+                      cache.buffer_address(), keys.buffer_address(), self.cos.buffer_address(), self.sin.buffer_address(), self.wstore.buffer_address(),
                       q % fl.BANKS, (q // fl.BANKS) * 4096, block.buffer_address(), self.out.buffer_address()]
+        if getattr(self, "tail_front", False):
+            front_args[8] = QH["RING"] + q * 4096
         lines = gr_fold.line(self.mesh)
         core = ttnn.CoreCoord(*geo.ctrl)
         ranks = []
@@ -323,26 +495,34 @@ class QsaStep:
         for rank, (coordinate, node) in enumerate(lines.ranks()):
             w_rt, r_rt, c_rt = [], [], []
             for j, scorer in enumerate(geo.streamers):
-                c, rows = ttnn.CoreCoord(*scorer), rows_plan[rank][j]
+                c, rows = ttnn.CoreCoord(*scorer), ([] if device else rows_plan[rank][j])
                 pad = [0] * (qcore.MAX_ROWS - len(rows))
+                # the "tile rows here" word: the count, or (the position on the device) QC_ROWS_DERIVED | the chip's rank
+                rows_word, sent = (ROWS_DERIVED | rank, 0) if device else (len(rows), complete)
                 units = strip["plan"][j]
                 proj, outs = [u for u in units if u[0] == -1], [u for u in units if u[0] != -1]
                 off, total = strip["info"][j]
+                if getattr(self, "tail_front", False):
+                    # Keep the underlying strip intact for the multi-row verifier.
+                    if units != proj + outs or len(proj) != 3 or any(u.tiles != 80 for _, u, _, _ in proj):
+                        raise ValueError("unexpected QSA projection strip")
+                    skip = sum(u.tiles for _, u, _, _ in proj)
+                    off, total, units, proj = off + skip, total - skip, outs, []
                 exact = exact and total == sum(u.tiles for _, u, _, _ in units)
                 places = [v for _, _, (n,), _ in proj for v in row_places(n, position, q)]
-                w_rt.append((c, [sreg, *geo.ctrl_noc, hub, j, complete, len(rows), *rows, *pad, len(outs), *[QH["OUTP"] + o for _, _, offs, _ in outs for _, o in offs],
+                w_rt.append((c, [sreg, *geo.ctrl_noc, hub, j, sent, rows_word, *rows, *pad, len(outs), *[QH["OUTP"] + o for _, _, offs, _ in outs for _, o in offs],
                                  len(proj), *places]))
-                r_rt.append((c, [j // fl.R, keys.buffer_address(), cache.buffer_address(), sreg, j, self.zeros.buffer_address(), len(rows), *rows, *pad,
+                r_rt.append((c, [j // fl.R, keys.buffer_address(), cache.buffer_address(), sreg, j, self.zeros.buffer_address(), rows_word, *rows, *pad,
                                  strip["tensor"].buffer_address() + off * strip["tile"], total, sum(u.tiles for _, u, _, _ in proj)]))
-                c_rt.append((c, [len(rows), sreg, len(outs), *[u.act_start | (u.kt << 16) for _, u, _, _ in outs], len(proj),
+                c_rt.append((c, [rows_word | (j << 8) if device else len(rows), sreg, len(outs), *[u.act_start | (u.kt << 16) for _, u, _, _ in outs], len(proj),
                                  *[u.act_start | (u.kt << 16) for _, u, _, _ in proj]]))
             hub_compute = fp.compute_kernel(f"{fl.KDIR}/qc_hub_compute.cpp", ctrl,
                                             [H_VG, H_VH, H_VB, H_TOK, H_OUT, QH["PART"], QH["GATE"], H_VF, H_O2, QH["OUTP"], H_X2, H_SS, H_RC, H_M, H_O1, H_Q, QH["SLOT"],
                                              QH["W"], QH["ONES"], QH["GATEF"], eps_bits, QH["SS"], QH["CS"], H_O3],
                                             [(core, [hub, fl.S, completing, QH["RING"] + q * 4096])], front, fidelity=ttnn.MathFidelity.HiFi4, fp32_dest=True,
                                             dst_full_sync=True, unpack_to_dest_fp32=[H_VF])
-            rt = [rank, hub, sreg, *self.sem_addrs, fl.S, qcore.K, complete if tail_rows else 0, tail_rows,
-                  len(geo.rects), *rects, *front_args]
+            rt = [rank, hub, sreg, *self.sem_addrs, fl.S, qcore.K, POS_DEVICE if device else (complete if tail_rows else 0), tail_rows,
+                  len(hub_rects), *rects, *front_args]
             ranks.append(types.SimpleNamespace(coordinate=coordinate, node=node, reader=r_rt, compute=c_rt, writer=w_rt, hub_compute=hub_compute, hub_rt=rt))
         hub_defines = front + [("MAX_PAYLOAD", str(payload))] + ([("QC_SEM0", str(sem0))] if sem0 else [])
         if handoff is not None:
@@ -353,9 +533,12 @@ class QsaStep:
             reader_ct=[ids["K"], ids["IN"], ids["F"]], reader_defines=front + [("F_RING", str(ring))],
             compute_ct=[ids[k] for k in ("K", "QI", "OUT", "IN", "T", "Q", "E", "ONES", "MASK", "F", "ACT")], writer_ct=[ids["OUT"]],
             hub_dm_ct=[H_TOK, H_OUT, H_O2, H_O1, H_Q, H_O3], hub_defines=hub_defines, hub_source=f"{fl.KDIR}/qc_hub_dm.cpp",
-            tensors=[block, cache, keys, strip["tensor"], self.cos, self.sin, self.wstore, self.zeros, self.out])
+            tensors=[block, cache, keys, strip["tensor"], self.cos, self.sin, self.wstore, self.zeros, self.out, *([self.position_tensor] if device else [])])
 
     def program(self, q: int, position: int, cache, keys, block):
+        if self.position_source == "device":
+            raise RuntimeError("the standalone QSA launch's streamer kernels take the rows from their arguments: the position on the device "
+                               "runs in the fused launches (attention_route, layer_route), whose streamers are the QsaStreamer block")
         p = self.pieces(q, position, cache, keys, block)
         cbs = p.stream_cbs + [p.f_cb, p.act_cb] + p.hub_cbs
         out = ttnn.MeshProgramDescriptor()
@@ -418,6 +601,8 @@ class QsaStep:
                 raise ValueError(f"QSA decode position {position} does not match state position {p}")
             if state.raw_index_tail is not None:
                 raise RuntimeError("the launch takes over only at a block boundary (today's raw tail is not carried over)")
+            if getattr(step, "capture_tail", None) is not None:
+                step.capture_tail(q, p)
             step.launch(q, p, state.packed_kv_cache, state.compressed_index_cache, block_of() if hidden_sharded is None else hidden_sharded)
             if check is not None:
                 if step.deferred is not None:  # the launch has not run yet: check after the fused launch
@@ -439,7 +624,7 @@ class QsaStep:
     def peek(self, d, off, n, dtype=np.float32):
         return np.frombuffer(read(d, self.geo.ctrl_noc, self.base + off, n), dtype)
 
-    def view(self, position: int) -> dict:
+    def view(self, position: int, tail_inputs=None) -> dict:
         """After a launch: per chip the stamps, the kept lists, the pieces the hub holds, and every core's scores."""
 
         geo, complete = self.geo, (position + 1) // 4
@@ -461,7 +646,7 @@ class QsaStep:
                     scores.update({row: ref.bf16(bits[i]) for i, row in enumerate(rows)})
             chips.append({"us": [((s[i + 1] - s[i]) % (1 << 32)) / mhz for i in range(15)], "kept": int(s[26]), "ties_left": int(s[25]),
                           "lists": [l[1 : 1 + int(l[0])].astype(np.int64) for l in lists],
-                          "x": ref.bf16(self.peek(d, QH["XIN"], 4 * 1280, np.uint16)),
+                          "x": tail_inputs[d] if tail_inputs is not None else ref.bf16(self.peek(d, QH["XIN"], 4 * 1280, np.uint16)),
                           "iq_raw": slot(S_IQ)[:128], "k_raw": slot(S_K)[256:512], "v_raw": slot(S_V)[:256], "q_raw": np.stack([slot(S_Q + h)[:256] for h in range(6)]),
                           "gate": np.concatenate([gatef[:1024], gatef[1024 : 1024 + 512]]),
                           "iq": ref.bf16(self.peek(d, QH["XQ"], 1024, np.uint16)).reshape(fl.RING, 128),
@@ -475,7 +660,7 @@ class QsaStep:
 
         return np.stack([self.peek(d, QH["RING"] + q * 4096, 2048).astype(np.float64).reshape(4, 128) for d in self.geo.device_ids])
 
-    def examine(self, q: int, position: int, kv: list, keys: np.ndarray, row_dev: np.ndarray, key_dev, cos_rows, out_tensor: np.ndarray) -> dict:
+    def examine(self, q: int, position: int, kv: list, keys: np.ndarray, row_dev: np.ndarray, key_dev, cos_rows, out_tensor: np.ndarray, tail_inputs=None) -> dict:
         """Every piece of the last launch against float64 on the device's own inputs to that piece.
 
         ``kv``: per chip [tokens, 512] float64, the cache as the device holds it INCLUDING this token's row (``row_dev``
@@ -485,7 +670,9 @@ class QsaStep:
 
         layer = self.layers[q]
         strip, w1, eps = self.strips[layer], self.w1[layer], self.eps
-        v = self.view(position)
+        if getattr(self, "tail_front", False) and tail_inputs is None:
+            raise RuntimeError("missing QSA tail projection input")
+        v = self.view(position, tail_inputs)
         chips, rows_plan = v["chips"], v["rows_plan"]
         complete = (position + 1) // 4
         tail_rows = position + 1 - 4 * complete
@@ -536,8 +723,21 @@ class QsaStep:
         rows = np.concatenate([np.repeat(4 * chosen[0], 4) + np.tile(np.arange(4), len(chosen[0])), tail]).astype(np.int64)
         sig = lambda g: 1.0 / (1.0 + np.exp(-g))
         want_gated = np.stack([ref.attention(chips[c]["q"] * 16.0, kv[c], rows).reshape(-1) * sig(chips[c]["gate"]) for c in range(fl.RING)])
+        logit = np.concatenate([(chips[c]["q"] @ kv[c][rows, 256:].T).reshape(-1) for c in range(fl.RING)]) if rows.size else np.zeros(1)
+        rec.update(logit_max=float(logit.max()), logit_min=float(logit.min()))
+        rec["logit_head_max"] = [(chips[c]["q"] @ kv[c][rows, 256:].T).max(1).tolist() if rows.size else [0.0] * 6 for c in range(fl.RING)]  # the exponents the streamers' exp takes (no max is subtracted)
+        # The same attention in the eager layer's form (scores rounded to BF16 before the maximum) and with the query from the exact
+        # weights: how far each moves the gated values on this row's own cache (float64, no device value in the comparison).
+        gated_bf16 = np.stack([ref.attention_bf16_scores(chips[c]["q"] * 16.0, kv[c], rows).reshape(-1) * sig(chips[c]["gate"]) for c in range(fl.RING)])
+        gated_xq = np.stack([ref.attention(rot(exact[c][768:2304].reshape(6, 256), w1["q_norm"], cos, sin, eps), kv[c], rows).reshape(-1) * sig(chips[c]["gate"])
+                             for c in range(fl.RING)])
+        rec.update(bf16_scores_effect=ref.compare(gated_bf16, want_gated), exact_query_effect=ref.compare(gated_xq, want_gated),
+                   attended_rows=int(rows.size),
+                   out_ref=(w_out @ want_gated.reshape(-1).astype(np.float32)).astype(np.float32),
+                   out_ref_bf16_scores=(w_out @ gated_bf16.reshape(-1).astype(np.float32)).astype(np.float32))
         got = np.stack([c["gated"] for c in chips])
         out_dev = np.concatenate([c["out"] for c in chips])
+        rec["gated_against_bf16_scores"] = ref.compare(got, gated_bf16)
         g32 = got.reshape(-1).astype(np.float32)
         rec.update(gated=ref.compare(got, want_gated), out=ref.compare(out_dev, (w_out_held @ g32).astype(np.float64)),
                    out_against_exact_weights=ref.compare(out_dev, (w_out @ g32).astype(np.float64)), out_tensor=ref.compare(out_tensor, out_dev),
@@ -559,10 +759,24 @@ class Checker:
     def __init__(self, step: QsaStep, mesh, rows: int):
         self.step, self.mesh, self.rows = step, mesh, rows
         self.kv, self.keys, self.records, self.last, self.active = {}, {}, [], {}, True
+        self.refs = []  # a launch's float64 attention outputs (exact softmax, and with BF16 scores): the draft probe reads them
 
     @staticmethod
     def chips(tensor) -> np.ndarray:
         return np.stack([ttnn.to_torch(t).float().numpy() for t in ttnn.get_device_tensors(tensor)])
+
+    def capture_tail(self, one, q, p):
+        # PD_FRONT uses XIN for raw key scratch. Sample the actual multicast
+        # operand on each chip before the fused QSA route reuses ACT_H.
+        if not self.active:
+            return
+        ttnn.synchronize_device(self.mesh)
+        core = one.geo.noc[one.geo.streamers[0]]
+        addr = one.act + fl.ACT["ACT_H"]
+        self.pending_tail = (q, p, {
+            d: ref.bf16(np.frombuffer(read(d, core, addr, 4 * 1280), np.uint16))
+            for d in one.geo.device_ids
+        })
 
     def mirror(self, q: int, state, upto: int):
         """The first ``upto`` tokens' rows and block keys of QSA layer ``q`` from the device (0: an empty cache)."""
@@ -596,8 +810,16 @@ class Checker:
             ttnn.deallocate(t)
             self.keys[q][p // 4] = key_dev[0]
         out_t = osh.download_sharded(self.step.out).reshape(-1).astype(np.float64)
-        rec = self.step.examine(q, p, self.kv[q], self.keys[q], row, key_dev, host_rows(p), out_t)
+        tail_inputs = None
+        if getattr(self.step, "tail_front", False):
+            pending = getattr(self, "pending_tail", None)
+            if pending is None or pending[:2] != (q, p):
+                raise RuntimeError(f"missing QSA tail operand for layer {q}, position {p}")
+            tail_inputs = pending[2]
+            self.pending_tail = None
+        rec = self.step.examine(q, p, self.kv[q], self.keys[q], row, key_dev, host_rows(p), out_t, tail_inputs)
         self.last[q] = {"out": rec.pop("out_dev"), "selected": np.array(rec["selected"], np.int64)}
+        self.refs.append({"position": p, "out_ref": rec.pop("out_ref"), "out_ref_bf16_scores": rec.pop("out_ref_bf16_scores")})
         rec["phases_us"] = [[float(v) for v in u] for u in rec["us"]]  # the QSA hub's 15 intervals (STAMPS), chip by chip
         rec["us"] = [float(sum(u)) for u in rec["us"]]
         rec.pop("selected")

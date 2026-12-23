@@ -127,13 +127,13 @@ def rk_gated_address(r) -> int:
     return rt[13 + 6 * rt[12] + 1]
 
 
-def out_hub_writer(g, r, rank: int) -> list:
+def out_hub_writer(g, r, rank: int, *, packed: bool = False) -> list:
     """``g.writer`` with args 2-4 (GDN_OUT_HUB's placeholders) set for chip ``rank``: the route hub's NoC x, y and that chip's X3
-    slot (fl_hub_dm.cpp: base + X3_OFF + rank X3_STRIDE, the slot the hub reads the gated tensor into today)."""
+    slot (fl_hub_dm.cpp: base + X3_OFF + rank times the gated exchange stride, 3072 when packed)."""
 
     from models.demos.blackhole.qwen38_flash_next.persistent import layer as fl
 
-    slot = r.ranks[rank].hub_rt[2] + fl.HUB["X3_OFF"] + rank * fl.SIZES["X3_STRIDE"]
+    slot = r.ranks[rank].hub_rt[2] + fl.HUB["X3_OFF"] + rank * (3072 if packed else fl.SIZES["X3_STRIDE"])
     out = []
     for c, a in g.writer:
         if a[2:5] != [0, 0, 0]:

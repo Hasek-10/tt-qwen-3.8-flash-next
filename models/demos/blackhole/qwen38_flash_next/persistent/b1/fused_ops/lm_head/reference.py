@@ -393,3 +393,114 @@ def read_chunk_tensorbin(path, columns: int, devices: int = RING, k: int = HIDDE
         blob = f.read(size)
     tiles = decode_bf8_tiles(blob).reshape(devices, kt, nt, TILE, TILE)
     return tiles.transpose(0, 1, 3, 2, 4).reshape(devices, k, columns)
+
+
+# ------------------------------------------------------------------------------------------------------------------- the rows form
+# The op at R rows (op.parts(rows=R), unified_kernels/lm_head_rows.hpp): what the hub's image, the streamers' tiles and the
+# writers' bytes are, so the layout the three RISCs agree on is checked off the chips.
+
+ROWS_MAX = 8
+BF16_ROW_BYTES = 32  # a face row: 16 bf16 values
+BF16_FACE_BYTES = 512  # a 16 x 16 bf16 face: a page's face 1 starts here
+
+
+def tile_rows(rows: int) -> int:
+    """The rows of the activation and output tiles that hold ``rows`` rows: 1 (the one-row op), 2, 4 or 8."""
+
+    if not 1 <= rows <= ROWS_MAX:
+        raise ValueError(f"{rows} rows: 1 to {ROWS_MAX}")
+    return next(t for t in (1, 2, 4, 8) if rows <= t)
+
+
+def tf32_iterations(tr: int) -> int:
+    """SFPU iterations a face of the TF32 cut between K blocks: one covers two rows; the one-row launch runs two."""
+
+    return 2 if tr <= 4 else tr // 2
+
+
+def tiny_tile(rows_bits, tr: int) -> bytes:
+    """A TR x 32 bf16 tile's bytes from its rows' bit patterns ([rows <= TR, 32] uint16): face 0's TR rows of 16 values, then
+    face 1's; the rows past the given ones are zero."""
+
+    rows_bits = np.asarray(rows_bits, dtype=np.uint16)
+    tile = np.zeros((2, tr, 16), dtype=np.uint16)
+    tile[0, : rows_bits.shape[0]] = rows_bits[:, :16]
+    tile[1, : rows_bits.shape[0]] = rows_bits[:, 16:]
+    return tile.tobytes()
+
+
+def tiny_rows(tile: bytes, tr: int) -> np.ndarray:
+    """A TR x 32 bf16 tile's rows ([TR, 32] uint16) from its bytes."""
+
+    faces = np.frombuffer(tile, dtype=np.uint16).reshape(2, tr, 16)
+    return np.concatenate([faces[0], faces[1]], axis=1)
+
+
+def page_bytes(rows_bits) -> bytes:
+    """A 32 x 32 bf16 tile page (2,048 bytes) whose first rows hold ``rows_bits`` ([rows, 32] uint16), the rest zero: four
+    16 x 16 faces, face 0 (rows 0-15, columns 0-15) at 0 and face 1 (columns 16-31) at 512."""
+
+    rows_bits = np.asarray(rows_bits, dtype=np.uint16)
+    page = np.zeros((4, 16, 16), dtype=np.uint16)
+    page[0, : rows_bits.shape[0]] = rows_bits[:, :16]
+    page[1, : rows_bits.shape[0]] = rows_bits[:, 16:]
+    return page.tobytes()
+
+
+def page_rows(page: bytes, rows: int) -> np.ndarray:
+    faces = np.frombuffer(page, dtype=np.uint16).reshape(4, 16, 16)
+    return np.concatenate([faces[0, :rows], faces[1, :rows]], axis=1)
+
+
+def rows_image(hidden_pages, rows: int) -> bytes:
+    """The rows hub's image from the gathered hidden rows' pages (``hidden_pages``: K_TILES pages of 2,048 bytes): for each
+    page, 32 TR bytes from offset 0 and 32 TR from 512 (the page's face-0 and face-1 rows 0 to TR - 1), then the rows from
+    ``rows`` on cleared."""
+
+    tr = tile_rows(rows)
+    face = BF16_ROW_BYTES * tr
+    out = bytearray()
+    for page in hidden_pages:
+        tile = bytearray(page[:face] + page[BF16_FACE_BYTES : BF16_FACE_BYTES + face])
+        for f in range(2):
+            tile[f * face + BF16_ROW_BYTES * rows : (f + 1) * face] = bytes(BF16_ROW_BYTES * (tr - rows))
+        out += tile
+    return bytes(out)
+
+
+def image_rows(image: bytes, rows: int, k_tiles: int = K_TILES) -> np.ndarray:
+    """The activation rows a streamer's unpacker reads from the image: [TR, 32 k_tiles] uint16."""
+
+    tr = tile_rows(rows)
+    size = 2 * BF16_ROW_BYTES * tr
+    return np.concatenate([tiny_rows(image[p * size : (p + 1) * size], tr) for p in range(k_tiles)], axis=1)
+
+
+def page_mode_writes(tile: bytes, tr: int, page: int) -> list[tuple[int, int, bytes]]:
+    """The rows writer's two NoC writes of one output tile in page mode: (page, offset in the page, bytes)."""
+
+    face = BF16_ROW_BYTES * tr
+    return [(page, 0, tile[:face]), (page, BF16_FACE_BYTES, tile[face : 2 * face])]
+
+
+def lane_mode_writes(tile: bytes, tr: int, rows: int, first: int, o: int, stride: int) -> list[tuple[int, int, bytes]]:
+    """The rows writer's NoC writes of one output tile in lane mode: row r to row 0 of page ``first + o + r * stride``, as the
+    one-row writer's two 64-byte grains (the row's 16 values of a face, then 32 zero bytes)."""
+
+    face = BF16_ROW_BYTES * tr
+    out = []
+    for r in range(rows):
+        page = first + o + r * stride
+        for f in range(2):
+            row = tile[f * face + BF16_ROW_BYTES * r : f * face + BF16_ROW_BYTES * (r + 1)]
+            out.append((page, f * BF16_FACE_BYTES, row + bytes(BF16_ROW_BYTES)))
+    return out
+
+
+def apply_writes(pages: dict, writes) -> None:
+    """NoC writes into ``pages`` ({page: bytearray(2048)}); a write must be whole 64-byte grains at a 64-byte offset."""
+
+    for page, offset, data in writes:
+        if offset % 64 or len(data) % 64 or not data:
+            raise AssertionError(f"a write of {len(data)} bytes at offset {offset} is not whole 64-byte grains")
+        pages.setdefault(page, bytearray(BF16_TILE_BYTES))[offset : offset + len(data)] = data

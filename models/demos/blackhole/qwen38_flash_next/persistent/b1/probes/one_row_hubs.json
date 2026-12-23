@@ -1,0 +1,688 @@
+{
+ "ring_bytes": 70656,
+ "builds": {
+  "BASE": {
+   "defines": [
+    "PD_QSA_RELAY",
+    "PD_RELAY_X",
+    "PD_RELAY_Y",
+    "PD_RELAY_XIN",
+    "PD_QSA_PACK",
+    "PD_FRONT"
+   ],
+   "route hub": {
+    "riscs": {
+     "brisc": 24116,
+     "ncrisc": 4632,
+     "trisc0": 15388,
+     "trisc1": 12276,
+     "trisc2": 9660
+    },
+    "code": 66112,
+    "md5": {
+     "brisc": "5feabbb828434d9b930a7cfe28c55a2d",
+     "ncrisc": "cb8bab67c153aaedf47698500b4011ca",
+     "trisc0": "ed809dc801cf312ca66cc436f9defd9a",
+     "trisc1": "8a628c8a9161f23f2bf8e2d665334201",
+     "trisc2": "102cf9c3fad1b020260a2134156d8aef"
+    },
+    "against_base": 0
+   },
+   "QSA hub": {
+    "riscs": {
+     "brisc": 13140,
+     "ncrisc": 3156,
+     "trisc0": 13600,
+     "trisc1": 10972,
+     "trisc2": 6376
+    },
+    "code": 47280,
+    "md5": {
+     "brisc": "ac5f0c5a3a684cdaca94d67093dd362c",
+     "ncrisc": "5b730517ae38cfa02de934dc54de3926",
+     "trisc0": "52c50d15e1fdddd55d7c55199ba7b64e",
+     "trisc1": "e936614e75934bda718063b62832569a",
+     "trisc2": "00cdd6600776b046218f046b37734bd5"
+    },
+    "against_base": 0
+   }
+  },
+  "hub_tail_early": {
+   "defines": [
+    "PD_QSA_RELAY",
+    "PD_RELAY_X",
+    "PD_RELAY_Y",
+    "PD_RELAY_XIN",
+    "PD_QSA_PACK",
+    "PD_FRONT",
+    "PD_TAIL_EARLY"
+   ],
+   "route hub": {
+    "riscs": {
+     "brisc": 23904,
+     "ncrisc": 4272,
+     "trisc0": 12912,
+     "trisc1": 9724,
+     "trisc2": 7108
+    },
+    "code": 57936,
+    "md5": {
+     "brisc": "fa6f4a604b2f212abdae531a047ea36d",
+     "ncrisc": "b5136cff674578c8f9d1a17b9562a5e5",
+     "trisc0": "775b23338a194d20f6d5eda8b44c7b5a",
+     "trisc1": "bd049bc64b67c45b24797bba7c7d177f",
+     "trisc2": "65c63ccfac846180bb304aee7a98e258"
+    },
+    "against_base": -8176
+   },
+   "QSA hub": {
+    "riscs": {
+     "brisc": 13140,
+     "ncrisc": 3156,
+     "trisc0": 13600,
+     "trisc1": 10972,
+     "trisc2": 6376
+    },
+    "code": 47280,
+    "md5": {
+     "brisc": "ac5f0c5a3a684cdaca94d67093dd362c",
+     "ncrisc": "5b730517ae38cfa02de934dc54de3926",
+     "trisc0": "52c50d15e1fdddd55d7c55199ba7b64e",
+     "trisc1": "e936614e75934bda718063b62832569a",
+     "trisc2": "00cdd6600776b046218f046b37734bd5"
+    },
+    "against_base": 0
+   }
+  },
+  "hub_no_keep": {
+   "defines": [
+    "PD_QSA_RELAY",
+    "PD_RELAY_X",
+    "PD_RELAY_Y",
+    "PD_RELAY_XIN",
+    "PD_QSA_PACK",
+    "PD_FRONT",
+    "PD_NO_KEEP"
+   ],
+   "route hub": {
+    "riscs": {
+     "brisc": 23688,
+     "ncrisc": 4632,
+     "trisc0": 15388,
+     "trisc1": 12276,
+     "trisc2": 9660
+    },
+    "code": 65680,
+    "md5": {
+     "brisc": "cbe8952a78dd3aaa2bc609b7b363af1a",
+     "ncrisc": "cb8bab67c153aaedf47698500b4011ca",
+     "trisc0": "ed809dc801cf312ca66cc436f9defd9a",
+     "trisc1": "8a628c8a9161f23f2bf8e2d665334201",
+     "trisc2": "102cf9c3fad1b020260a2134156d8aef"
+    },
+    "against_base": -432
+   },
+   "QSA hub": {
+    "riscs": {
+     "brisc": 13140,
+     "ncrisc": 3156,
+     "trisc0": 13600,
+     "trisc1": 10972,
+     "trisc2": 6376
+    },
+    "code": 47280,
+    "md5": {
+     "brisc": "ac5f0c5a3a684cdaca94d67093dd362c",
+     "ncrisc": "5b730517ae38cfa02de934dc54de3926",
+     "trisc0": "52c50d15e1fdddd55d7c55199ba7b64e",
+     "trisc1": "e936614e75934bda718063b62832569a",
+     "trisc2": "00cdd6600776b046218f046b37734bd5"
+    },
+    "against_base": 0
+   }
+  },
+  "qsa_out_relay": {
+   "defines": [
+    "PD_QSA_RELAY",
+    "PD_RELAY_X",
+    "PD_RELAY_Y",
+    "PD_RELAY_XIN",
+    "PD_QSA_PACK",
+    "PD_FRONT",
+    "PD_QSA_OUT_RELAY"
+   ],
+   "route hub": {
+    "riscs": {
+     "brisc": 24136,
+     "ncrisc": 4632,
+     "trisc0": 15388,
+     "trisc1": 12276,
+     "trisc2": 9660
+    },
+    "code": 66128,
+    "md5": {
+     "brisc": "4fdd3e9f541fd1071c031cd6290d6f29",
+     "ncrisc": "cb8bab67c153aaedf47698500b4011ca",
+     "trisc0": "ed809dc801cf312ca66cc436f9defd9a",
+     "trisc1": "8a628c8a9161f23f2bf8e2d665334201",
+     "trisc2": "102cf9c3fad1b020260a2134156d8aef"
+    },
+    "against_base": 16
+   },
+   "QSA hub": {
+    "riscs": {
+     "brisc": 13212,
+     "ncrisc": 3156,
+     "trisc0": 13600,
+     "trisc1": 10972,
+     "trisc2": 6376
+    },
+    "code": 47344,
+    "md5": {
+     "brisc": "7412885f41449326e43215127f1d823b",
+     "ncrisc": "5b730517ae38cfa02de934dc54de3926",
+     "trisc0": "52c50d15e1fdddd55d7c55199ba7b64e",
+     "trisc1": "e936614e75934bda718063b62832569a",
+     "trisc2": "00cdd6600776b046218f046b37734bd5"
+    },
+    "against_base": 64
+   }
+  },
+  "edge_stamps": {
+   "defines": [
+    "PD_QSA_RELAY",
+    "PD_RELAY_X",
+    "PD_RELAY_Y",
+    "PD_RELAY_XIN",
+    "PD_QSA_PACK",
+    "PD_FRONT",
+    "PD_EDGE_STAMPS"
+   ],
+   "route hub": {
+    "riscs": {
+     "brisc": 24076,
+     "ncrisc": 4584,
+     "trisc0": 15388,
+     "trisc1": 12276,
+     "trisc2": 9660
+    },
+    "code": 66016,
+    "md5": {
+     "brisc": "30fa0944df5a868fd779f1ab073f713f",
+     "ncrisc": "9dd34e4a54ad1d4855c044e19314a85b",
+     "trisc0": "ed809dc801cf312ca66cc436f9defd9a",
+     "trisc1": "8a628c8a9161f23f2bf8e2d665334201",
+     "trisc2": "102cf9c3fad1b020260a2134156d8aef"
+    },
+    "against_base": -96
+   },
+   "QSA hub": {
+    "riscs": {
+     "brisc": 13192,
+     "ncrisc": 3116,
+     "trisc0": 13600,
+     "trisc1": 10972,
+     "trisc2": 6376
+    },
+    "code": 47280,
+    "md5": {
+     "brisc": "5f8e59513c3be681aed0929803ffce40",
+     "ncrisc": "a1bbcff7b6414f181789422eb2051058",
+     "trisc0": "52c50d15e1fdddd55d7c55199ba7b64e",
+     "trisc1": "e936614e75934bda718063b62832569a",
+     "trisc2": "00cdd6600776b046218f046b37734bd5"
+    },
+    "against_base": 0
+   }
+  },
+  "the three speed switches": {
+   "defines": [
+    "PD_QSA_RELAY",
+    "PD_RELAY_X",
+    "PD_RELAY_Y",
+    "PD_RELAY_XIN",
+    "PD_QSA_PACK",
+    "PD_FRONT",
+    "PD_TAIL_EARLY",
+    "PD_NO_KEEP",
+    "PD_QSA_OUT_RELAY"
+   ],
+   "route hub": {
+    "riscs": {
+     "brisc": 23428,
+     "ncrisc": 4272,
+     "trisc0": 12912,
+     "trisc1": 9724,
+     "trisc2": 7108
+    },
+    "code": 57472,
+    "md5": {
+     "brisc": "d1c3f0c505ee492b93c32c03f90b0d99",
+     "ncrisc": "b5136cff674578c8f9d1a17b9562a5e5",
+     "trisc0": "775b23338a194d20f6d5eda8b44c7b5a",
+     "trisc1": "bd049bc64b67c45b24797bba7c7d177f",
+     "trisc2": "65c63ccfac846180bb304aee7a98e258"
+    },
+    "against_base": -8640
+   },
+   "QSA hub": {
+    "riscs": {
+     "brisc": 13212,
+     "ncrisc": 3156,
+     "trisc0": 13600,
+     "trisc1": 10972,
+     "trisc2": 6376
+    },
+    "code": 47344,
+    "md5": {
+     "brisc": "7412885f41449326e43215127f1d823b",
+     "ncrisc": "5b730517ae38cfa02de934dc54de3926",
+     "trisc0": "52c50d15e1fdddd55d7c55199ba7b64e",
+     "trisc1": "e936614e75934bda718063b62832569a",
+     "trisc2": "00cdd6600776b046218f046b37734bd5"
+    },
+    "against_base": 64
+   }
+  },
+  "all four": {
+   "defines": [
+    "PD_QSA_RELAY",
+    "PD_RELAY_X",
+    "PD_RELAY_Y",
+    "PD_RELAY_XIN",
+    "PD_QSA_PACK",
+    "PD_FRONT",
+    "PD_TAIL_EARLY",
+    "PD_NO_KEEP",
+    "PD_QSA_OUT_RELAY",
+    "PD_EDGE_STAMPS"
+   ],
+   "route hub": {
+    "riscs": {
+     "brisc": 23408,
+     "ncrisc": 4224,
+     "trisc0": 12912,
+     "trisc1": 9724,
+     "trisc2": 7108
+    },
+    "code": 57392,
+    "md5": {
+     "brisc": "a6dbf1a804db6f369747b59f675231f8",
+     "ncrisc": "3b5000b1bfa5de7ac7a758f892a0441f",
+     "trisc0": "775b23338a194d20f6d5eda8b44c7b5a",
+     "trisc1": "bd049bc64b67c45b24797bba7c7d177f",
+     "trisc2": "65c63ccfac846180bb304aee7a98e258"
+    },
+    "against_base": -8720
+   },
+   "QSA hub": {
+    "riscs": {
+     "brisc": 13280,
+     "ncrisc": 3116,
+     "trisc0": 13600,
+     "trisc1": 10972,
+     "trisc2": 6376
+    },
+    "code": 47360,
+    "md5": {
+     "brisc": "e7bdb6eeeab7dd3b5ea82b84598c047a",
+     "ncrisc": "a1bbcff7b6414f181789422eb2051058",
+     "trisc0": "52c50d15e1fdddd55d7c55199ba7b64e",
+     "trisc1": "e936614e75934bda718063b62832569a",
+     "trisc2": "00cdd6600776b046218f046b37734bd5"
+    },
+    "against_base": 80
+   }
+  },
+  "accepted": {
+   "defines": [
+    "PD_QSA_RELAY",
+    "PD_RELAY_X",
+    "PD_RELAY_Y",
+    "PD_RELAY_XIN",
+    "PD_QSA_PACK",
+    "PD_FRONT",
+    "PD_TAIL_EARLY",
+    "PD_QSA_OUT_RELAY"
+   ],
+   "route hub": {
+    "riscs": {
+     "brisc": 23868,
+     "ncrisc": 4272,
+     "trisc0": 12912,
+     "trisc1": 9724,
+     "trisc2": 7108
+    },
+    "code": 57904,
+    "md5": {
+     "brisc": "115f3b183b9c7ba5a34c9f525fd177ed",
+     "ncrisc": "b5136cff674578c8f9d1a17b9562a5e5",
+     "trisc0": "775b23338a194d20f6d5eda8b44c7b5a",
+     "trisc1": "bd049bc64b67c45b24797bba7c7d177f",
+     "trisc2": "65c63ccfac846180bb304aee7a98e258"
+    },
+    "against_base": -8208
+   },
+   "QSA hub": {
+    "riscs": {
+     "brisc": 13212,
+     "ncrisc": 3156,
+     "trisc0": 13600,
+     "trisc1": 10972,
+     "trisc2": 6376
+    },
+    "code": 47344,
+    "md5": {
+     "brisc": "7412885f41449326e43215127f1d823b",
+     "ncrisc": "5b730517ae38cfa02de934dc54de3926",
+     "trisc0": "52c50d15e1fdddd55d7c55199ba7b64e",
+     "trisc1": "e936614e75934bda718063b62832569a",
+     "trisc2": "00cdd6600776b046218f046b37734bd5"
+    },
+    "against_base": 64
+   }
+  },
+  "early_gu": {
+   "defines": [
+    "PD_QSA_RELAY",
+    "PD_RELAY_X",
+    "PD_RELAY_Y",
+    "PD_RELAY_XIN",
+    "PD_QSA_PACK",
+    "PD_FRONT",
+    "PD_TAIL_EARLY",
+    "PD_QSA_OUT_RELAY",
+    "PD_EARLY_GU"
+   ],
+   "route hub": {
+    "riscs": {
+     "brisc": 24004,
+     "ncrisc": 4272,
+     "trisc0": 13024,
+     "trisc1": 9724,
+     "trisc2": 7108
+    },
+    "code": 58160,
+    "md5": {
+     "brisc": "be450ca9482d58f1ea9a9e65e55d422b",
+     "ncrisc": "b5136cff674578c8f9d1a17b9562a5e5",
+     "trisc0": "b7fc6dee332fd0d14f39fcfd863a96cb",
+     "trisc1": "bd049bc64b67c45b24797bba7c7d177f",
+     "trisc2": "65c63ccfac846180bb304aee7a98e258"
+    },
+    "against_base": -7952
+   },
+   "QSA hub": {
+    "riscs": {
+     "brisc": 13212,
+     "ncrisc": 3156,
+     "trisc0": 13600,
+     "trisc1": 10972,
+     "trisc2": 6376
+    },
+    "code": 47344,
+    "md5": {
+     "brisc": "7412885f41449326e43215127f1d823b",
+     "ncrisc": "5b730517ae38cfa02de934dc54de3926",
+     "trisc0": "52c50d15e1fdddd55d7c55199ba7b64e",
+     "trisc1": "e936614e75934bda718063b62832569a",
+     "trisc2": "00cdd6600776b046218f046b37734bd5"
+    },
+    "against_base": 64
+   }
+  },
+  "pack_tail": {
+   "defines": [
+    "PD_QSA_RELAY",
+    "PD_RELAY_X",
+    "PD_RELAY_Y",
+    "PD_RELAY_XIN",
+    "PD_QSA_PACK",
+    "PD_FRONT",
+    "PD_TAIL_EARLY",
+    "PD_QSA_OUT_RELAY",
+    "PD_PACK_TAIL",
+    "PD_EARLY_GU"
+   ],
+   "route hub": {
+    "riscs": {
+     "brisc": 24024,
+     "ncrisc": 4408,
+     "trisc0": 13024,
+     "trisc1": 9724,
+     "trisc2": 7108
+    },
+    "code": 58320,
+    "md5": {
+     "brisc": "d9009b7bd4e4273cf6b6dc653486dcff",
+     "ncrisc": "baa5be3119b6d0c3c42a3a9624c4b157",
+     "trisc0": "b7fc6dee332fd0d14f39fcfd863a96cb",
+     "trisc1": "bd049bc64b67c45b24797bba7c7d177f",
+     "trisc2": "65c63ccfac846180bb304aee7a98e258"
+    },
+    "against_base": -7792
+   },
+   "QSA hub": {
+    "riscs": {
+     "brisc": 13212,
+     "ncrisc": 3156,
+     "trisc0": 13600,
+     "trisc1": 10972,
+     "trisc2": 6376
+    },
+    "code": 47344,
+    "md5": {
+     "brisc": "7412885f41449326e43215127f1d823b",
+     "ncrisc": "5b730517ae38cfa02de934dc54de3926",
+     "trisc0": "52c50d15e1fdddd55d7c55199ba7b64e",
+     "trisc1": "e936614e75934bda718063b62832569a",
+     "trisc2": "00cdd6600776b046218f046b37734bd5"
+    },
+    "against_base": 64
+   }
+  },
+  "pack_gdn": {
+   "defines": [
+    "PD_QSA_RELAY",
+    "PD_RELAY_X",
+    "PD_RELAY_Y",
+    "PD_RELAY_XIN",
+    "PD_QSA_PACK",
+    "PD_FRONT",
+    "PD_TAIL_EARLY",
+    "PD_QSA_OUT_RELAY",
+    "PD_PACK_GDN",
+    "PD_PACK_TAIL",
+    "PD_EARLY_GU"
+   ],
+   "route hub": {
+    "riscs": {
+     "brisc": 24252,
+     "ncrisc": 4488,
+     "trisc0": 13024,
+     "trisc1": 9724,
+     "trisc2": 7108
+    },
+    "code": 58624,
+    "md5": {
+     "brisc": "292cfbb63a1181ac783a4ec94e8d068e",
+     "ncrisc": "96b5f4106088ec8bf17348872aca9d94",
+     "trisc0": "b7fc6dee332fd0d14f39fcfd863a96cb",
+     "trisc1": "bd049bc64b67c45b24797bba7c7d177f",
+     "trisc2": "65c63ccfac846180bb304aee7a98e258"
+    },
+    "against_base": -7488
+   },
+   "QSA hub": {
+    "riscs": {
+     "brisc": 13212,
+     "ncrisc": 3156,
+     "trisc0": 13600,
+     "trisc1": 10972,
+     "trisc2": 6376
+    },
+    "code": 47344,
+    "md5": {
+     "brisc": "7412885f41449326e43215127f1d823b",
+     "ncrisc": "5b730517ae38cfa02de934dc54de3926",
+     "trisc0": "52c50d15e1fdddd55d7c55199ba7b64e",
+     "trisc1": "e936614e75934bda718063b62832569a",
+     "trisc2": "00cdd6600776b046218f046b37734bd5"
+    },
+    "against_base": 64
+   }
+  },
+  "local_list": {
+   "defines": [
+    "PD_QSA_RELAY",
+    "PD_RELAY_X",
+    "PD_RELAY_Y",
+    "PD_RELAY_XIN",
+    "PD_QSA_PACK",
+    "PD_FRONT",
+    "PD_TAIL_EARLY",
+    "PD_QSA_OUT_RELAY",
+    "PD_QSA_LOCAL_LIST",
+    "PD_PACK_GDN",
+    "PD_PACK_TAIL",
+    "PD_EARLY_GU"
+   ],
+   "route hub": {
+    "riscs": {
+     "brisc": 24252,
+     "ncrisc": 4488,
+     "trisc0": 13024,
+     "trisc1": 9724,
+     "trisc2": 7108
+    },
+    "code": 58624,
+    "md5": {
+     "brisc": "292cfbb63a1181ac783a4ec94e8d068e",
+     "ncrisc": "96b5f4106088ec8bf17348872aca9d94",
+     "trisc0": "b7fc6dee332fd0d14f39fcfd863a96cb",
+     "trisc1": "bd049bc64b67c45b24797bba7c7d177f",
+     "trisc2": "65c63ccfac846180bb304aee7a98e258"
+    },
+    "against_base": -7488
+   },
+   "QSA hub": {
+    "riscs": {
+     "brisc": 13436,
+     "ncrisc": 3156,
+     "trisc0": 13600,
+     "trisc1": 10972,
+     "trisc2": 6376
+    },
+    "code": 47568,
+    "md5": {
+     "brisc": "22a9382a5b935e3a8c5cc8bb1b4b5d85",
+     "ncrisc": "276ddbf57a4e087a5b8ed0ea6e2092c3",
+     "trisc0": "52c50d15e1fdddd55d7c55199ba7b64e",
+     "trisc1": "e936614e75934bda718063b62832569a",
+     "trisc2": "00cdd6600776b046218f046b37734bd5"
+    },
+    "against_base": 288
+   }
+  },
+  "chain_log": {
+   "defines": [
+    "PD_QSA_RELAY",
+    "PD_RELAY_X",
+    "PD_RELAY_Y",
+    "PD_RELAY_XIN",
+    "PD_QSA_PACK",
+    "PD_FRONT",
+    "PD_CHAIN_LOG"
+   ],
+   "route hub": {
+    "riscs": {
+     "brisc": 24432,
+     "ncrisc": 4632,
+     "trisc0": 15388,
+     "trisc1": 12276,
+     "trisc2": 9660
+    },
+    "code": 66416,
+    "md5": {
+     "brisc": "bf738b04b6180c5f0746ac4d074d7aaf",
+     "ncrisc": "cb8bab67c153aaedf47698500b4011ca",
+     "trisc0": "ed809dc801cf312ca66cc436f9defd9a",
+     "trisc1": "8a628c8a9161f23f2bf8e2d665334201",
+     "trisc2": "102cf9c3fad1b020260a2134156d8aef"
+    },
+    "against_base": 304
+   },
+   "QSA hub": {
+    "riscs": {
+     "brisc": 13140,
+     "ncrisc": 3156,
+     "trisc0": 13600,
+     "trisc1": 10972,
+     "trisc2": 6376
+    },
+    "code": 47280,
+    "md5": {
+     "brisc": "ac5f0c5a3a684cdaca94d67093dd362c",
+     "ncrisc": "5b730517ae38cfa02de934dc54de3926",
+     "trisc0": "52c50d15e1fdddd55d7c55199ba7b64e",
+     "trisc1": "e936614e75934bda718063b62832569a",
+     "trisc2": "00cdd6600776b046218f046b37734bd5"
+    },
+    "against_base": 0
+   }
+  },
+  "accepted with chain_log": {
+   "defines": [
+    "PD_QSA_RELAY",
+    "PD_RELAY_X",
+    "PD_RELAY_Y",
+    "PD_RELAY_XIN",
+    "PD_QSA_PACK",
+    "PD_FRONT",
+    "PD_TAIL_EARLY",
+    "PD_QSA_OUT_RELAY",
+    "PD_CHAIN_LOG"
+   ],
+   "route hub": {
+    "riscs": {
+     "brisc": 24228,
+     "ncrisc": 4272,
+     "trisc0": 12912,
+     "trisc1": 9724,
+     "trisc2": 7108
+    },
+    "code": 58272,
+    "md5": {
+     "brisc": "c0cdf1e2789e1276b5c7047618ac6353",
+     "ncrisc": "b5136cff674578c8f9d1a17b9562a5e5",
+     "trisc0": "775b23338a194d20f6d5eda8b44c7b5a",
+     "trisc1": "bd049bc64b67c45b24797bba7c7d177f",
+     "trisc2": "65c63ccfac846180bb304aee7a98e258"
+    },
+    "against_base": -7840
+   },
+   "QSA hub": {
+    "riscs": {
+     "brisc": 13212,
+     "ncrisc": 3156,
+     "trisc0": 13600,
+     "trisc1": 10972,
+     "trisc2": 6376
+    },
+    "code": 47344,
+    "md5": {
+     "brisc": "7412885f41449326e43215127f1d823b",
+     "ncrisc": "5b730517ae38cfa02de934dc54de3926",
+     "trisc0": "52c50d15e1fdddd55d7c55199ba7b64e",
+     "trisc1": "e936614e75934bda718063b62832569a",
+     "trisc2": "00cdd6600776b046218f046b37734bd5"
+    },
+    "against_base": 64
+   }
+  }
+ },
+ "sources": {
+  "route_hub.hpp": "2891f4dd7674c1a9018102f1e348e14a",
+  "qsa_hub.hpp": "0b637520808b5572161b7dd0bf1f8081"
+ }
+}

@@ -494,6 +494,14 @@ struct QsaHub {
             const uint32_t nc_flag = base + QH_NC;
             const uint32_t n_steps = args[7];  // QSA layers this launch (today one)
             size_t arg_idx = args.base + 10 + 6 * args[9] + QSTEP_ARGS * n_steps;  // the steps' blocks, then the fabric's
+            // PD_EDGE_STAMPS (full.py --edge-stamps, a diagnostic build): this kernel's own ends in the stamp words no phase takes
+#ifdef PD_EDGE_STAMPS
+#if defined(COMPILE_FOR_BRISC)
+            pd_store(base + QH_STAMP + 4 * 20, static_cast<uint32_t>(pd_clock()));  // the kernel's entry, before its fabric connection opens
+#else
+            pd_store(base + QH_STAMP + 4 * 22, static_cast<uint32_t>(pd_clock()));
+#endif
+#endif
             LineSender line;
             line.open<RING>(rank, arg_idx);
 #if defined(COMPILE_FOR_BRISC)
@@ -524,7 +532,21 @@ struct QsaHub {
             at = 0;
             mark();
             // ---- the front: the layer input to every core, the projection units, the compute kernel's norms and rotations
-            const uint32_t position = qa[0];
+            // the position: the launch's argument, or (QC_POS_DEVICE) the device position scalar, read with the layer input
+            uint32_t position = qa[0];
+            const bool pos_device = qa[Q_TAIL] == QC_POS_DEVICE;
+            if (pos_device) {
+                noc_async_read(get_noc_addr_from_bank_id<true>(0, position), base + QH_POS, 4);
+#ifdef PD_ROPE_SHIFT
+                noc_async_read(get_noc_addr_from_bank_id<true>(0, PD_ROPE_SHIFT), base + QS_W, 4);
+#endif
+            }
+#ifdef PD_QSA_RELAY
+            if (pos_device) {
+                noc_async_read_barrier();
+                invalidate_l1_cache();
+            }
+#else
             {
                 // the layer input from today's block tensor: 20 tiles, a tile's first row is 32 bytes at 0 and 32 at 512
                 const uint32_t blk = qa[8], tmp = base + QS_TMP + 512;
@@ -543,25 +565,60 @@ struct QsaHub {
                     }
                 }
             }
+#endif
+            if (pos_device) {
+                position = pd_load(base + QH_POS);  // landed under the barrier above
+            }
+#ifdef PD_FRONT
+            // Rows 4..7 and the swapped pair use XIN as temporary space until the
+            // current position is known. qa[8] now supplies this layer's ring offset.
+            ++x;
+            noc_async_write(base + QH_XIN, self | static_cast<uint64_t>(base + qa[8] + (position & 3) * 512), 512);
+            noc_async_write(base + QH_XIN + 512, self | static_cast<uint64_t>(base + qa[8] + 2048 + (position & 3) * 256), 256);
+            noc_async_write_barrier();
+#else
             exchange();
+#ifdef PD_QSA_PACK
+            mc(base + QH_XIN + 0, sreg + QC_ACT + 0, 5120);
+#else
             for (uint32_t c = 0; c < RING; ++c) {
                 mc(base + QH_XIN + c * 1280, sreg + QC_ACT + c * 1280, 1280);
+            }
+#endif
+#endif
+            if (pos_device) {
+                mc_go(scratch, sreg + QC_COMPLETE, (position + 1) >> 2);  // the streamers derive their key rows from it
             }
             mc_go(scratch, go, QC_GO_PROJ);
             {
                 // while the projection runs: this layer's rotation weights, and the table's rows of the position and of its block's start
+#ifdef PD_ROPE_SHIFT
+                const uint32_t shift = pos_device ? pd_load(base + QS_W) : 0;
+                const uint32_t rotary = position - shift;
+                noc_async_read(get_noc_addr_from_bank_id<true>(qa[6], qa[5]) + qa[7], base + QS_W, 4096);
+                const uint32_t tmp = base + QS_TMP, p0 = (position & ~3u) - shift;
+                noc_async_read(get_noc_addr_from_bank_id<true>(rotary & 7, qa[3]) + ((rotary >> 3) << 7), tmp, 128);
+                noc_async_read(get_noc_addr_from_bank_id<true>(rotary & 7, qa[4]) + ((rotary >> 3) << 7), tmp + 128, 128);
+                noc_async_read(get_noc_addr_from_bank_id<true>(p0 & 7, qa[3]) + ((p0 >> 3) << 7), tmp + 256, 128);
+                noc_async_read(get_noc_addr_from_bank_id<true>(p0 & 7, qa[4]) + ((p0 >> 3) << 7), tmp + 384, 128);
+#else
                 noc_async_read(get_noc_addr_from_bank_id<true>(qa[6], qa[5]) + qa[7], base + QS_W, 4096);
                 const uint32_t tmp = base + QS_TMP, p0 = position & ~3u;
                 noc_async_read(get_noc_addr_from_bank_id<true>(position & 7, qa[3]) + ((position >> 3) << 7), tmp, 128);
                 noc_async_read(get_noc_addr_from_bank_id<true>(position & 7, qa[4]) + ((position >> 3) << 7), tmp + 128, 128);
                 noc_async_read(get_noc_addr_from_bank_id<true>(p0 & 7, qa[3]) + ((p0 >> 3) << 7), tmp + 256, 128);
                 noc_async_read(get_noc_addr_from_bank_id<true>(p0 & 7, qa[4]) + ((p0 >> 3) << 7), tmp + 384, 128);
+#endif
                 noc_async_read_barrier();
                 invalidate_l1_cache();
-                const volatile tt_l1_ptr uint16_t* rows = reinterpret_cast<const volatile tt_l1_ptr uint16_t*>(tmp);
+                // Expand two consecutive BF16 entries from one aligned little-endian load.
+                const volatile tt_l1_ptr uint32_t* rows = reinterpret_cast<const volatile tt_l1_ptr uint32_t*>(tmp);
                 volatile tt_l1_ptr uint32_t* cs = reinterpret_cast<volatile tt_l1_ptr uint32_t*>(base + QS_CS);
-                for (uint32_t i = 0; i < 256; ++i) {
-                    cs[i] = static_cast<uint32_t>(rows[i]) << 16;  // bf16 to fp32
+#pragma GCC unroll 4
+                for (uint32_t i = 0; i < 128; ++i) {
+                    const uint32_t pair = rows[i];
+                    cs[2 * i] = pair << 16;
+                    cs[2 * i + 1] = pair & 0xffff0000u;
                 }
             }
             counted += cores;
@@ -596,9 +653,14 @@ struct QsaHub {
                 cb_pop_front(Q_CB, 2);
             }
             mark();
+#ifdef PD_QSA_LOCAL_LIST
+            if (!(qc_all_kept(position, need) && ((position + 1) >> 2) <= 32))
+#endif
+            {
             mc_go(scratch, go, QC_GO_SCORE);
             counted += cores;
             pd_wait_ge(done0, counted);  // every core's scores are in its array
+            }
             mark();
 
             // ---- the rounds: 16 bits of the K-th largest key, four at a time, over the four chips
@@ -626,16 +688,20 @@ struct QsaHub {
                 pd_wait_ge(done0, counted);
                 invalidate_l1_cache();
                 const tt_l1_ptr uint32_t* h = reinterpret_cast<const tt_l1_ptr uint32_t*>(base + QH_HIST + r * QH_CORES * 64);
-                uint32_t tot[16] = {0};  // a core sends two 16-bit counts a word
+                // QC_SCORES holds at most 16 rows of 32 scores per streamer.
+                // Even with every score in one bin, the low half cannot carry.
+                static_assert(QH_CORES * 16u * 32u < 65536u);
+                uint32_t pairs[8] = {};
                 for (uint32_t j = 0; j < cores; ++j) {
+#pragma GCC unroll 8
                     for (uint32_t w = 0; w < 8; ++w) {
-                        const uint32_t v = h[16 * j + w];
-                        tot[2 * w] += v & 0xFFFFu;
-                        tot[2 * w + 1] += v >> 16;
+                        pairs[w] += h[16 * j + w];
                     }
                 }
-                for (uint32_t b = 0; b < 16; ++b) {
-                    pd_store(base + QH_XH + (4 * r + rank) * 64 + 4 * b, tot[b]);
+                for (uint32_t w = 0; w < 8; ++w) {
+                    const uint32_t dst = base + QH_XH + (4 * r + rank) * 64 + 8 * w;
+                    pd_store(dst, pairs[w] & 0xffffu);
+                    pd_store(dst + 4, pairs[w] >> 16);
                 }
                 exchange();
                 invalidate_l1_cache();
@@ -676,6 +742,18 @@ struct QsaHub {
                 stamp[25] = take;
             }
             }
+#ifdef PD_QSA_LOCAL_LIST
+            const uint32_t blocks = (position + 1) >> 2;
+            if (all_kept && blocks <= 32) {
+                // Zero distinguishes the ordinary list path from even an empty local prefix.
+                pd_store(base + QH_PARAM + 8, blocks + 1);
+                pd_store(nc_flag, ++x);
+                stamp[26] = blocks;
+                mark();
+                mark();
+            } else
+#endif
+            {
             pd_store(base + QH_PARAM, prefix);
             mc(base + QH_PARAM, sreg + QC_PARAM, 128);
             mc_go(scratch, go, QC_GO_EMIT);
@@ -707,12 +785,69 @@ struct QsaHub {
                 }
                 stamp[26] = kept;
             }
+            }
             // the four lists and the tail block to every core: each takes its own blocks from them
-            pd_store(base + QH_PARAM + 4, qa[Q_TAIL] | (qa[Q_TAIL + 1] << 16));
+            {
+                // the tail block (the count of complete blocks, if the open block has rows) and its rows
+                const uint32_t tail_rows = qa[Q_TAIL + 1];
+                const uint32_t tail_block = pos_device ? (tail_rows ? (position + 1) >> 2 : 0) : qa[Q_TAIL];
+                pd_store(base + QH_PARAM + 4, tail_block | (tail_rows << 16));
+            }
+#ifdef PD_QSA_LOCAL_LIST
+            if (!(all_kept && blocks <= 32)) pd_store(base + QH_PARAM + 8, 0);
+#endif
             mc(base + QH_PARAM, sreg + QC_PARAM, 16);
-            mc(base + QH_XI, sreg + QC_LISTS, RING * QH_XI_STRIDE);
+#ifdef PD_QSA_LOCAL_LIST
+            if (!(all_kept && blocks <= 32))
+#endif
+                mc(base + QH_XI, sreg + QC_LISTS, RING * QH_XI_STRIDE);
             mc_go(scratch, go, QC_GO_ATTN);
             mark();
+#ifdef PD_QSA_MAXSUB
+            {
+                // the per-head maximum of the scores (qsa_maxsub.py): every core's six maxima arrive in its slot and count on DONE 0; the hub takes the
+                // largest a head, rounds it up to bfloat16 (no exponent is then above zero), and multicasts -M as six one-row tiles and a flag
+                volatile tt_l1_ptr uint32_t* ms = reinterpret_cast<volatile tt_l1_ptr uint32_t*>(base + QH_STAMP + 4 * QH_MSTAMP);
+                counted += cores;
+                ms[0] = 1;       // the phase was entered
+                ms[2] = counted;  // the count it waits for
+                ms[3] = 0;
+                uint32_t seen;
+                do {
+                    seen = pd_load(done0);
+                    ms[1] = seen;  // DONE 0 as last seen: a hang names the cores that did not report
+                } while (static_cast<int32_t>(seen - counted) < 0);
+                invalidate_l1_cache();
+                float top[6] = {-3.0e38f, -3.0e38f, -3.0e38f, -3.0e38f, -3.0e38f, -3.0e38f};
+                for (uint32_t j = 0; j < cores; ++j) {
+                    const volatile tt_l1_ptr float* m = reinterpret_cast<const volatile tt_l1_ptr float*>(base + QH_MAXS + j * 64);
+                    for (uint32_t h = 0; h < 6; ++h) {
+                        if (m[h] > top[h]) {
+                            top[h] = m[h];
+                        }
+                    }
+                }
+                volatile tt_l1_ptr uint16_t* tiles = reinterpret_cast<volatile tt_l1_ptr uint16_t*>(base + QH_SHIFT);
+                for (uint32_t h = 0; h < 6; ++h) {
+                    uint32_t bits = 0u;
+                    if (top[h] > -1.0e38f) {
+                        __builtin_memcpy(&bits, &top[h], 4);
+                    }
+                    // bfloat16 at or above the maximum: a positive value that loses bits steps up one unit, a negative one truncates toward zero
+                    if (bits != 0u && !(bits >> 31) && (bits & 0xFFFFu)) {
+                        bits += 0x10000u;
+                    }
+                    for (uint32_t i = 0; i < 32; ++i) {
+                        tiles[h * 32 + i] = 0;
+                    }
+                    tiles[h * 32] = static_cast<uint16_t>((bits >> 16) ^ 0x8000u);  // -M
+                }
+                mc(base + QH_SHIFT, sreg + QC_Q + QC_SHIFT_TILE * 64, 6 * 64);
+                mc_go(scratch, sreg + QC_SHIFT_FLAG, 0x80000001u);
+                ms[3] = 1;  // the shift was sent
+                mark();
+            }
+#endif
             pd_wait_ge(done1, done1_need += cores);  // every core's partial sums are in its slot
             mark();
             cb_reserve_back(TOK, 1);
@@ -726,9 +861,14 @@ struct QsaHub {
 
             // ---- the output projection: every chip's gated values to every core, the units, the sum of the four partial slabs
             exchange();
+#ifdef PD_QSA_PACK
+            mc(base + QH_XG + 0, sreg + QC_ACT + 0, 6144);
+            mc(base + QH_XG + 6144, sreg + QC_ACT + 6144, 6144);
+#else
             for (uint32_t c = 0; c < RING; ++c) {
                 mc(base + QH_XG + c * 3072, sreg + QC_ACT + c * 3072, 3072);
             }
+#endif
             mc_go(scratch, go, QC_GO_OUT);
             mark();
             counted += cores;
@@ -736,6 +876,34 @@ struct QsaHub {
             mark();
             cb_reserve_back(TOK, 1);
             cb_push_back(TOK, 1);
+#ifdef PD_QSA_OUT_RELAY
+            // PD_QSA_OUT_RELAY (full.py --qsa-out-relay; its value: the route hub's attention slab, from this hub's base, which is the
+            // route hub's): the packed row (value j at byte 2 j, as the route hub lays it out after its own read) goes straight into
+            // the route hub's slab, which its step takes as it stands (its attention-output address is 1), and the handoff follows
+            // once it has landed; today's tensor is written after the handoff, beside the route, for the host
+            cb_wait_front(O2_CB, 1);
+            noc_async_write(get_read_ptr(O2_CB), self | static_cast<uint64_t>(base + QH_OUT), 2560);
+            cb_wait_front(O3_CB, 1);
+            noc_async_write(get_read_ptr(O3_CB), get_noc_addr(CT::handoff_x, CT::handoff_y, base + PD_QSA_OUT_RELAY), 1280);
+            noc_async_write_barrier();
+            mark();
+            stamp[24] = prefix;
+            mc_go(scratch, go, 0);  // before the handoff, as below
+            if (QH_ON(Q_HANDOFF)) {
+                pd_blocks::Handoff::Signal<pd_blocks::Handoff::CTArgs<CT::handoff_sem>, true>{}({CT::handoff_x, CT::handoff_y});
+            }
+            {
+                const uint32_t o3 = get_read_ptr(O3_CB), outt = qa[9];
+                for (uint32_t t = 0; t < 20; ++t) {
+                    const uint64_t tile = get_noc_addr_from_bank_id<true>(t & 7, outt + (t >> 3) * 2048);
+                    noc_async_write(o3 + 64 * t, tile, 32);
+                    noc_async_write(o3 + 64 * t + 32, tile + 512, 32);
+                }
+                noc_async_write_barrier();
+                cb_pop_front(O3_CB, 1);
+            }
+            cb_pop_front(O2_CB, 1);
+#else
             cb_wait_front(O2_CB, 1);
             noc_async_write(get_read_ptr(O2_CB), self | static_cast<uint64_t>(base + QH_OUT), 2560);
             {
@@ -760,16 +928,37 @@ struct QsaHub {
             if (QH_ON(Q_HANDOFF)) {
                 pd_blocks::Handoff::Signal<pd_blocks::Handoff::CTArgs<CT::handoff_sem>, true>{}({CT::handoff_x, CT::handoff_y});
             }
+#endif
             }
             pd_store(sems[0], 0);  // the exchange counters, once every step's exchanges are in
             pd_store(sems[1], 0);
 #else
             // the rounds' exchanges are passed over when every block is kept: BRISC's rule, from the step's position and K
             auto nc_skips = [&](uint32_t x) {
-                return x % NX >= XB && x % NX < XB + QC_ROUNDS &&
-                       qc_all_kept(args[10 + 6 * args[9] + (x / NX) * QSTEP_ARGS], args[6]);  // step x / NX's
+                #ifdef PD_QSA_LOCAL_LIST
+                if (x % NX < XB || x % NX > XB + QC_ROUNDS) {
+#else
+                if (x % NX < XB || x % NX >= XB + QC_ROUNDS) {
+#endif
+                    return false;
+                }
+                const uint32_t step_args = 10 + 6 * args[9] + (x / NX) * QSTEP_ARGS;  // step x / NX's
+                uint32_t position = args[step_args];
+                if (args[step_args + Q_TAIL] == QC_POS_DEVICE) {  // BRISC's read landed before its first exchange raised nc_flag
+                    invalidate_l1_cache();
+                    position = pd_load(base + QH_POS);
+                }
+                #ifdef PD_QSA_LOCAL_LIST
+                if (x % NX == XB + QC_ROUNDS && ((position + 1) >> 2) > 32) return false;
+#endif
+                return qc_all_kept(position, args[6]);
             };
-            for (uint32_t x = 0; x < NX * n_steps; ++x) {  // every step's exchanges
+    #ifdef PD_FRONT
+            constexpr uint32_t first_exchange = 1;
+#else
+            constexpr uint32_t first_exchange = 0;
+#endif
+            for (uint32_t x = first_exchange; x < NX * n_steps; ++x) {  // every step's exchanges
                 pd_wait_ge(nc_flag, x + 1);
                 if (nc_skips(x)) {
                     continue;
@@ -778,8 +967,22 @@ struct QsaHub {
             }
             pd_store(nc_flag, 0);
 #endif
+#ifdef PD_EDGE_STAMPS
+#if defined(COMPILE_FOR_BRISC)
+            pd_store(base + QH_STAMP + 4 * 18, static_cast<uint32_t>(pd_clock()));  // every step done (the NCRISC: every exchange sent), before the connection closes
+#else
+            pd_store(base + QH_STAMP + 4 * 19, static_cast<uint32_t>(pd_clock()));
+#endif
+#endif
             line.close();
             noc_async_full_barrier();
+#ifdef PD_EDGE_STAMPS
+#if defined(COMPILE_FOR_BRISC)
+            pd_store(base + QH_STAMP + 4 * 21, static_cast<uint32_t>(pd_clock()));  // the kernel's exit
+#else
+            pd_store(base + QH_STAMP + 4 * 23, static_cast<uint32_t>(pd_clock()));
+#endif
+#endif
         }
 #elif defined(COMPILE_FOR_TRISC)
         static FORCE_INLINE void run(Args args) {

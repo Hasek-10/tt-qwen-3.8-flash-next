@@ -319,6 +319,31 @@ def test_union_words(kind, rows, kernel_code):
         assert n == out[0] == len(words) and list(out[1 : 1 + n]) == words  # hub 0's code, same words, same order
 
 
+@pytest.mark.parametrize("rows", [2, 3, 5])
+def test_union_merged_on_the_streamers(rows, kernel_code):
+    """Stage S2's RR_UNION (b1/REDUCE.md): a streamer merges the rows' tens where each hub multicast its own (a row's ids words in
+    its activation region, ACT_BYTES apart); the union is hub 0's, word for word."""
+
+    import ctypes
+
+    from models.demos.blackhole.qwen38_flash_next.persistent import layer as fl
+
+    rng = np.random.default_rng(10 + rows)
+    stride = fl.ACT_BYTES // 4
+    for kind in ("all shared", "none shared", "some shared"):
+        ids = _ids(kind, rows, rng)
+        hub0 = np.full((rows, 16), 0xFFFFFFFF, np.uint32)
+        hub0[:, :10] = ids
+        regions = np.full((rows, stride), 0xDEADBEEF, np.uint32)
+        at = fl.ACT["ACT_IDS"] // 4
+        regions[:, at : at + 10] = ids
+        a, b = (ctypes.c_uint32 * 64)(), (ctypes.c_uint32 * 64)()
+        na = kernel_code.merge(hub0.ctypes.data_as(ctypes.POINTER(ctypes.c_uint32)), rows, 16, a)
+        nb = kernel_code.merge(regions.ctypes.data_as(ctypes.POINTER(ctypes.c_uint32)) if at == 0 else
+                               ctypes.cast(regions.ctypes.data + 4 * at, ctypes.POINTER(ctypes.c_uint32)), rows, stride, b)
+        assert na == nb and list(a[: 1 + na]) == list(b[: 1 + nb])
+
+
 @pytest.mark.parametrize("kind", ["all shared", "none shared", "some shared"])
 def test_union_experts_equal_separate_rows(kind):
     """Each expert fetched once and applied by the words == every row computed alone."""
@@ -899,3 +924,42 @@ def test_split_links_give_each_sender_channel_one_owner():
     owners = [(op.LINKS[n], "forward") for n in op.LINKS] + [(op.BACKWARD_LINKS[n], "backward") for n in op.LINKS]
     assert len(set(owners)) == 4 and {l for l, _ in owners} == {0, 1}
 
+
+
+def test_full_row_upload_follows_projection_hook(monkeypatch):
+    import types
+
+    ttnn = pytest.importorskip("ttnn")
+    torch = pytest.importorskip("torch")
+    from models.demos.blackhole.qwen38_flash_next.persistent import ple_row
+
+    module = types.SimpleNamespace(mesh_device=None, mesh_contract=None)
+    row = ple_row.FullRow(types.SimpleNamespace(layers=[types.SimpleNamespace(ple=module)])).install()
+    try:
+        monkeypatch.setattr(ttnn, "ShardTensor2dMesh", lambda *args, **kwargs: None)
+        monkeypatch.setattr(ttnn, "from_torch", lambda data, **kwargs: kwargs["memory_config"])
+        monkeypatch.setattr(module, "_validate_prepared_row", lambda *args, **kwargs: None)
+        embedding = torch.zeros((1, 1, 2560), dtype=torch.bfloat16)
+        for hook, expected in ((None, ttnn.DRAM_MEMORY_CONFIG), (object(), ttnn.L1_MEMORY_CONFIG)):
+            monkeypatch.setattr(ple_row, "PROJECT", hook)
+            assert module._upload_embedding(embedding) == expected
+    finally:
+        row.uninstall()
+
+
+@pytest.mark.parametrize("kind", ALL_KINDS)
+def test_first_gate_slab_signal(kind):
+    from models.demos.blackhole.qwen38_flash_next.persistent import layer as fl
+    from models.demos.blackhole.qwen38_flash_next.persistent import oneshot as osh
+
+    region = dict.fromkeys(("X120", "X121", "X3", "X4", "Z", "GU", "OUTP"), 0)
+    plan = osh.launch_plan(*kind)
+    for j in range(fl.S):
+        old = osh.core_lists(plan, j, *kind, region)[2]
+        new = osh.core_lists(plan, j, *kind, region, early_gu=True)[2]
+        n, kc = divmod(j, 4)
+        changed = [(a, b) for a, b in zip(old, new) if a != b]
+        off = fl.gu_offset(kc, n, 6)
+        assert len(old) == len(new) and changed == [((off, 0), (off, 3))]
+        assert new.index((off, 3)) < new.index((fl.gu_offset(kc, n, 9), 4))
+        assert 6 * 160 < 1024 <= 7 * 160

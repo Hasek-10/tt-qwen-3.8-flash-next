@@ -16,12 +16,25 @@ import ttnn
 from models.demos.blackhole.qwen38_flash_next.persistent.b1.fused_ops.attention_route import op
 
 
+def attn_in_place(r) -> None:
+    """``--qsa-out-relay``: in the route's parts ``r`` (``OneShot.pieces``) every rank's hub takes its step's attention output
+    where the QSA hub of the launch wrote it (the hub's attention slab): the step's attention-output address (the word after
+    the step's gamma address, route_hub.hpp's step word 1) is 1, and the hub reads no tensor."""
+
+    for rk in r.ranks:
+        at = 13 + 6 * rk.hub_rt[12] + 1  # after the header and the rectangles: the step's gamma address, then this word
+        if rk.hub_rt[at] <= 1:
+            raise RuntimeError("the route hub's attention-output address is not a tensor's")
+        rk.hub_rt[at] = 1
+
+
 class AttentionRoute:
     def __init__(self, one, step, *, hold: bool = False, hubs: dict | None = None):
         self.one, self.step, self.ids, self.hold = one, step, op.ids(), hold
         self.hubs = dict(hubs or {})  # op.program's hub_blocks, has and on (empty: today's hub kernels)
         self.pending, self.checks, self.launches = None, [], 0
         self.union = None  # layer_route.LayerRoute's Union: every layer's launch one program (b1/fused_ops/layer_route)
+        self.out_relay = False  # --qsa-out-relay (the union's hubs are built with PD_QSA_OUT_RELAY): attn_in_place
         self._route_launch = None
 
     # ---- called by QsaStep
@@ -60,7 +73,8 @@ class AttentionRoute:
         the program stays the layers' one and the helper cores, which run only there, take their units."""
 
         one, i = self.one, self.union.i
-        r = one.pieces(layer, attention_hidden, injection, rin, one.residual, ids=i.route, force_ring=True, uniform="all")
+        r = one.pieces(layer, attention_hidden, injection, rin, one.residual, ids=i.route, force_ring=True, uniform="all",
+                       early_gu=getattr(self.union, "early_gu", False))
         program = self.union.program(r, route_only=True)
         t = one.t[layer]
         topology = one.residual.tensor_topology()
@@ -79,7 +93,11 @@ class AttentionRoute:
             raise RuntimeError("the route's input is not the attention's output tensor")
         a = step.pieces(q, position, cache, keys, block, ids=i.attention, sem0=i.attention_sem0, ring=i.ring, handoff=(i.handoff, *one.geo.ctrl_noc))
         r = one.pieces(layer, attention_hidden, injection, rin, one.residual, ids=i.route, force_ring=True, input_sem=i.handoff,
-                       **({"uniform": "all"} if self.union else {}))
+                       **({"uniform": "all", "early_gu": getattr(self.union, "early_gu", False)} if self.union else {}))
+        if self.out_relay:
+            if not self.union:
+                raise RuntimeError("--qsa-out-relay is the one program's (the hubs' PD_QSA_OUT_RELAY)")
+            attn_in_place(r)
         program = self.union.program(r, a=a) if self.union else op.program(a, r, i, hold=self.hold, **self.hubs)
         t = one.t[layer]
         route_io = [t["f"], t["gamma"], t["w"], one.hub_t, one.act_t, attention_hidden, one.residual if injection is None else injection,

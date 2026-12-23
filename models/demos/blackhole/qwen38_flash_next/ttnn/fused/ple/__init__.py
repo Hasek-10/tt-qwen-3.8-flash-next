@@ -44,6 +44,17 @@ GATE_WRITER = fp.kernel_source(NAME, "gate_writer.cpp")
 # The gate's products, their sums and the gated products on the four branch rows alone (gate_compute.cpp's ROWS: SFPU iterations on
 # faces 0 and 1; 2 is rows 0 to 3) instead of whole tiles: the same instructions on the rows that hold values, bitwise.  0: today's.
 GATE_ROW_SFPU = 0
+HOIST_GATE = False
+# A group norm's stats program with the chain's all-gather of its stats tile inside it (``stats_gather``: gr_fold's line
+# transport, the all-gather's pages) in place of ``stats`` and a ``ttnn.all_gather`` program.  False: today's two programs.
+FOLD_STATS = False
+FOLD_STATS_SCRATCH_CB = 3  # beside the stats program's CBs 0, 1, 2 and 16
+# The paired key and query normalize program with the chain's all-gather of both normalized blocks inside it
+# (``normalize_gather``, the same transport) in place of ``normalize`` and a ``ttnn.all_gather`` program.  False: today's two.
+FOLD_NORMS = False
+FOLD_NORMS_SCRATCH_CB = 8  # beside normalize's CBs 0 to 7 and 16
+NORM_BATCH = 4  # the tiles normalize's compute kernel pushes at a time
+NORM_FOLD_WRITER = fp.kernel_source(NAME, "norm_fold_writer.cpp")
 _CONSTANTS: dict[int, tuple] = {}
 
 
@@ -77,59 +88,177 @@ def _one_core(mesh):
     return core, ttnn.CoreRangeSet([ttnn.CoreRange(core, core)])
 
 
-def stats(x):
+def _norm_cores(count):
+    cores = [ttnn.CoreCoord(i, 0) for i in range(count)]
+    return cores, ttnn.CoreRangeSet([ttnn.CoreRange(cores[0], cores[-1])])
+
+
+def stats(x, *, query=None):
     """``rms_norm_pre_all_gather`` of one ``[1,1,4,640]`` bf16 row-block -> its stats tile ``[1,1,4,32]`` bf16 (F2's
     STATS kernel on one core; the chain's reshape to (1,1,4,32) is this shape)."""
 
     from .. import gr_read as gr
 
     _expect(x, (1, 1, BRANCHES, LOCAL_HIDDEN), BF16, "PLE group-norm input")
+    inputs = (x,) if query is None else (x, query)
+    count = len(inputs)
+    if query is not None:
+        _expect(query, (1, 1, BRANCHES, LOCAL_HIDDEN), BF16, "PLE paired query")
     mesh = x.device()
-    out = fp.allocate((1, 1, BRANCHES, fp.TILE), BF16, ttnn.TILE_LAYOUT, mesh)
-    core, one = _one_core(mesh)
+    out = fp.allocate((1, 1, BRANCHES, count * fp.TILE), BF16, ttnn.TILE_LAYOUT, mesh)
+    cores, workers = _norm_cores(count)
     cbs = [
-        fp.cb_descriptor(0, BF16, TILE_BF16, LOCAL_TILES, one),
-        fp.cb_descriptor(1, FP32, TILE_FP32, 1, one),
-        fp.cb_descriptor(2, FP32, TILE_FP32, LOCAL_TILES, one),
-        fp.cb_descriptor(16, BF16, TILE_BF16, 1, one),
+        fp.cb_descriptor(0, BF16, TILE_BF16, LOCAL_TILES, workers),
+        fp.cb_descriptor(1, FP32, TILE_FP32, 1, workers),
+        fp.cb_descriptor(2, FP32, TILE_FP32, LOCAL_TILES, workers),
+        fp.cb_descriptor(16, BF16, TILE_BF16, 1, workers),
     ]
     reader = gr._reader(
-        one, [(x, 0)], [(gr.CONST_SCALER, 1)], [(core, ([gr._stream(x, 1, LOCAL_TILES, 0, 1, 0, 4)], [gr._bits(1.0)]))]
+        workers, [(x, 0)], [(gr.CONST_SCALER, 1)], [
+            (core, ([gr._stream(src, 1, LOCAL_TILES, 0, 1, 0, 4)], [gr._bits(1.0)]))
+            for core, src in zip(cores, inputs)
+        ]
     )
-    compute = fp.compute_kernel(gr.STATS, one, [LOCAL_TILES], fp32_dest=True)
-    writer = gr._writer(one, [(out, 16)], [(core, [(1, 0, 1, 1)])])
+    compute = fp.compute_kernel(gr.STATS, workers, [LOCAL_TILES], fp32_dest=True)
+    writer = gr._writer(workers, [(out, 16)], [(core, [(1, i, 1, 1)]) for i, core in enumerate(cores)])
     meta = fp.program_meta(  # the row-block in, the stats tile out; square and sum per element
-        NAME, "stats", BRANCHES, reads=(x,), writes=(out,), flops=2 * BRANCHES * LOCAL_HIDDEN, cores=1
+        NAME, "stats", BRANCHES, reads=inputs, writes=(out,), flops=count * 2 * BRANCHES * LOCAL_HIDDEN, cores=count
     )
-    return fp.run_program([x, out], fp.program_descriptor([reader, compute, writer], cbs=cbs), meta=meta)
+    return fp.run_program([*inputs, out], fp.program_descriptor([reader, compute, writer], cbs=cbs), meta=meta)
 
 
-def normalize(x, gathered_stats, weight):
+def fold_prepare(mesh):
+    """What a folded gather needs of the mesh, made before any trace capture: the line's ranks and links, its global
+    semaphores (a barrier and a data counter a phase, one address on every chip) and the logical-to-NoC map (a probe
+    program with a readback, once a mesh)."""
+
+    from .. import gr_fold as gf
+    from .. import gr_read as gr
+
+    gf.line(mesh)
+    gf.line_semaphores(mesh)
+    gr.noc_map(mesh)
+
+
+def fold_links(mesh, tiles: int, spare) -> int:
+    """The transport cores a folded gather of ``tiles`` tiles a chip uses: one a fabric link, at most one a tile."""
+
+    from .. import gr_fold as gf
+
+    return min(len(spare), gf.line(mesh).links, tiles)
+
+
+def stats_gather(x, *, query=None, links: int | None = None):
+    """``stats`` with the chain's all-gather of its tiles inside the program (``FOLD_STATS``): stats core i (``stats``'
+    reader and compute kernels, unchanged) writes its bf16 tile into page ``rank * count + i`` of the gathered
+    ``[1,1,4,count*128]`` (the page ``ttnn.all_gather(dim=3)`` of ``stats``' ``[1,1,4,count*32]`` puts it in) and hands it
+    to transport core ``i % links``, slot ``i // links``; the transport cores (``gr_fold``'s, one a fabric link) send the
+    tiles to the same pages on the other chips and the program ends when every peer's tile has landed.  Data movement
+    only: ``normalize`` reads the gathered tensor exactly as it reads the all-gather's.  One program for two."""
+
+    from .. import gr_fold as gf
+    from .. import gr_read as gr
+
+    _expect(x, (1, 1, BRANCHES, LOCAL_HIDDEN), BF16, "PLE group-norm input")
+    inputs = (x,) if query is None else (x, query)
+    count = len(inputs)
+    if query is not None:
+        _expect(query, (1, 1, BRANCHES, LOCAL_HIDDEN), BF16, "PLE paired query")
+    mesh = x.device()
+    spare = gf.TRANSPORT["stats"]
+    links = fold_links(mesh, count, spare) if links is None else links
+    transports = list(spare[:links])
+    cores, workers = _norm_cores(count)
+    if {(c.x, c.y) for c in cores} & {(c.x, c.y) for c in transports}:
+        raise RuntimeError(f"a transport core {transports} is one of the PLE stats cores")
+    out = fp.allocate((1, 1, BRANCHES, count * STATS_TILES * fp.TILE), BF16, ttnn.TILE_LAYOUT, mesh)
+    everyone = gr._core_set(cores + transports)
+    noc = gr.noc_map(mesh)
+    cbs = [
+        fp.cb_descriptor(0, BF16, TILE_BF16, LOCAL_TILES, workers),
+        fp.cb_descriptor(1, FP32, TILE_FP32, 1, workers),
+        fp.cb_descriptor(2, FP32, TILE_FP32, LOCAL_TILES, workers),
+        fp.cb_descriptor(16, BF16, TILE_BF16, 1, workers),
+        fp.cb_descriptor(FOLD_STATS_SCRATCH_CB, BF16, TILE_BF16, count, everyone),
+    ]
+    semaphores = [fp.semaphore_descriptor(sem, everyone) for sem in (gf.SEM_GO, gf.SEM_SCRATCH, gf.SEM_DONE)]
+    reader = gr._reader(
+        workers, [(x, 0)], [(gr.CONST_SCALER, 1)], [
+            (core, ([gr._stream(src, 1, LOCAL_TILES, 0, 1, 0, 4)], [gr._bits(1.0)]))
+            for core, src in zip(cores, inputs)
+        ]
+    )
+    compute = fp.compute_kernel(gr.STATS, workers, [LOCAL_TILES], fp32_dest=True)
+
+    def kernels(rank):
+        # the stats writer of chip `rank`: the tile into its transport core's scratch slot (a 1x1 multicast and that core's
+        # scratch semaphore) and into the chip's own page of the gathered tensor
+        runtime = []
+        for i, core in enumerate(cores):
+            nx, ny = noc[(transports[i % links].x, transports[i % links].y)]
+            runtime.append((core, (i // links, (nx, ny, nx, ny), (rank * count + i, 1), (0, 0, 1, 1))))
+        writer = gr._mcast_writer(
+            workers, runtime, src_cb=16, dst_cb=FOLD_STATS_SCRATCH_CB, tiles=1, tiles_tensor=out, sem=gf.SEM_SCRATCH
+        )
+        return [reader, compute, writer]
+
+    spec = gf.Transport(
+        out, out, FOLD_STATS_SCRATCH_CB, count, gf.SOURCE_PRODUCERS, "stats", spare, page_strides=(1, count)
+    )
+    meta = fp.program_meta(  # the row-blocks in, every chip's stats tiles landing in the gathered pages
+        NAME,
+        "stats_gather",
+        BRANCHES,
+        reads=inputs,
+        dram_bytes=TP_SIZE * count * TILE_BF16,
+        l1_bytes=count * TILE_BF16,
+        flops=count * 2 * BRANCHES * LOCAL_HIDDEN,
+        cores=count + links,
+        outputs=((out, None),),
+    )
+    fp.run_program(
+        [*inputs, out],
+        gf.transport_mesh_program(mesh, [spec], semaphores=semaphores, cbs=cbs, kernels=kernels, links=links),
+        meta=meta,
+    )
+    return fp.stamp_topology(out, inputs[-1])
+
+
+def normalize(x, gathered_stats, weight, *, query=None, query_weight=None):
     """``rms_norm_post_all_gather(x, gathered, eps, weight=)`` of one row-block: F2's unit path, then the chain's
     FUSE_GAMMA FPU multiply (the weight's row 0 over every row).  ``weight`` fp32 TILE ``[1,1,4,640]``."""
 
     from .. import gr_read as gr
 
     _expect(x, (1, 1, BRANCHES, LOCAL_HIDDEN), BF16, "PLE group-norm input")
-    _expect(gathered_stats, (1, 1, BRANCHES, fp.TILE * STATS_TILES), BF16, "PLE gathered stats")
+    if (query is None) != (query_weight is None):
+        raise ValueError("paired normalization requires both query and query weight")
+    weights = (weight,) if query is None else (weight, query_weight)
+    if query is not None:
+        _expect(query_weight, (1, 1, BRANCHES, LOCAL_HIDDEN), FP32, "PLE paired query weight")
+    _expect(gathered_stats, (1, 1, BRANCHES, len(weights) * fp.TILE * STATS_TILES), BF16, "PLE gathered stats")
     _expect(weight, (1, 1, BRANCHES, LOCAL_HIDDEN), FP32, "PLE norm weight")
+    inputs = (x,) if query is None else (x, query)
+    count = len(inputs)
+    if query is not None:
+        _expect(query, (1, 1, BRANCHES, LOCAL_HIDDEN), BF16, "PLE paired query")
     mesh = x.device()
-    out = fp.allocate((1, 1, BRANCHES, LOCAL_HIDDEN), BF16, ttnn.TILE_LAYOUT, mesh)
+    out = fp.allocate((1, 1, BRANCHES, count * LOCAL_HIDDEN), BF16, ttnn.TILE_LAYOUT, mesh)
     scaler_bits, scaler_dtype = gr.avg_scaler("chain")
-    core, one = _one_core(mesh)
+    cores, workers = _norm_cores(count)
     cbs = [
-        fp.cb_descriptor(0, BF16, TILE_BF16, LOCAL_TILES, one),
-        fp.cb_descriptor(1, BF16, TILE_BF16, STATS_TILES, one),
-        fp.cb_descriptor(2, scaler_dtype, fp.TILE_BYTES[scaler_dtype], 1, one),
-        fp.cb_descriptor(3, BF16, TILE_BF16, 1, one),
-        fp.cb_descriptor(4, FP32, TILE_FP32, LOCAL_TILES, one),
-        fp.cb_descriptor(5, FP32, TILE_FP32, 1, one),
-        fp.cb_descriptor(6, FP32, TILE_FP32, 1, one),
-        fp.cb_descriptor(7, FP32, TILE_FP32, LOCAL_TILES, one),  # x_normed: fp32 under the op's fp32 dest (FUSE_GAMMA)
-        fp.cb_descriptor(16, BF16, TILE_BF16, LOCAL_TILES, one),
+        fp.cb_descriptor(0, BF16, TILE_BF16, LOCAL_TILES, workers),
+        fp.cb_descriptor(1, BF16, TILE_BF16, STATS_TILES, workers),
+        fp.cb_descriptor(2, scaler_dtype, fp.TILE_BYTES[scaler_dtype], 1, workers),
+        fp.cb_descriptor(3, BF16, TILE_BF16, 1, workers),
+        fp.cb_descriptor(4, FP32, TILE_FP32, LOCAL_TILES, workers),
+        fp.cb_descriptor(5, FP32, TILE_FP32, 1, workers),
+        fp.cb_descriptor(6, FP32, TILE_FP32, 1, workers),
+        fp.cb_descriptor(7, FP32, TILE_FP32, LOCAL_TILES, workers),  # x_normed: fp32 under the op's fp32 dest (FUSE_GAMMA)
+        fp.cb_descriptor(16, BF16, TILE_BF16, LOCAL_TILES, workers),
     ]
     reader = gr._reader(
-        one,
+        workers,
         [(gathered_stats, 1), (x, 0), (weight, 4)],
         [(gr.CONST_SCALER, 2), (gr.CONST_COL_SCALAR, 3)],
         [
@@ -137,29 +266,145 @@ def normalize(x, gathered_stats, weight):
                 core,
                 (
                     [
-                        gr._stream(gathered_stats, 1, STATS_TILES, 0, 1, 0, STATS_TILES),
-                        gr._stream(x, 1, LOCAL_TILES, 0, 1, 0, 4),
-                        gr._stream(weight, 1, LOCAL_TILES, 0, 1, 0, 4),
+                        gr._stream(gathered_stats, 1, STATS_TILES, i, count, 0, STATS_TILES),
+                        gr._stream(src, 1, LOCAL_TILES, 0, 1, 0, 4),
+                        gr._stream(gamma, 1, LOCAL_TILES, 0, 1, 0, 4),
                     ],
                     [scaler_bits, gr._bits(EPS)],
                 ),
             )
+            for i, (core, src, gamma) in enumerate(zip(cores, inputs, weights))
         ],
     )
-    compute = fp.compute_kernel(NORM_COMPUTE, one, [LOCAL_TILES, STATS_TILES, 4, 16], fp32_dest=True)
-    writer = gr._writer(one, [(out, 16)], [(core, [(LOCAL_TILES, 0, 1, 4)])])
+    compute = fp.compute_kernel(NORM_COMPUTE, workers, [LOCAL_TILES, STATS_TILES, 4, 16], fp32_dest=True)
+    writer = gr._writer(
+        workers, [(out, 16)], [(core, [(LOCAL_TILES, i, count, 4)]) for i, core in enumerate(cores)]
+    )
     meta = fp.program_meta(  # the row-block, the gathered stats and the weight in, the normalized block out
         NAME,
         "normalize",
         BRANCHES,
-        reads=(x, gathered_stats, weight),
+        reads=(*inputs, gathered_stats, *weights),
         writes=(out,),
-        flops=4 * BRANCHES * LOCAL_HIDDEN,
-        cores=1,
+        flops=count * 4 * BRANCHES * LOCAL_HIDDEN,
+        cores=count,
     )
     return fp.run_program(
-        [x, gathered_stats, weight, out], fp.program_descriptor([reader, compute, writer], cbs=cbs), meta=meta
+        [*inputs, gathered_stats, *weights, out], fp.program_descriptor([reader, compute, writer], cbs=cbs), meta=meta
     )
+
+
+def normalize_gather(x, gathered_stats, weight, *, query, query_weight, links: int | None = None):
+    """The paired ``normalize`` with the chain's all-gather of its output inside the program (``FOLD_NORMS``): -> the
+    gathered bf16 ``[1,1,4,2*2560]`` that ``gate`` reads (a K/Q pair a tile column, chip after chip).  Norm core i
+    (``normalize``'s reader and compute kernels, unchanged) writes its tile t into page ``rank * 40 + i + 2 * t`` (where
+    ``ttnn.all_gather(dim=3)`` puts ``normalize``'s page ``i + 2 * t``) and hands it to a transport core
+    (``kernels/norm_fold_writer.cpp``); the transport cores (``gr_fold``'s, one a fabric link: with two, the key's tiles on
+    one and the query's on the other) send the tiles to the same pages on the other chips, and the program ends when every
+    peer's tiles have landed.  Data movement only.  One program for two."""
+
+    from .. import gr_fold as gf
+    from .. import gr_read as gr
+
+    inputs, weights = (x, query), (weight, query_weight)
+    count = len(inputs)
+    for label, t in (("input", x), ("paired query", query)):
+        _expect(t, (1, 1, BRANCHES, LOCAL_HIDDEN), BF16, f"PLE group-norm {label}")
+    for label, t in (("weight", weight), ("paired query weight", query_weight)):
+        _expect(t, (1, 1, BRANCHES, LOCAL_HIDDEN), FP32, f"PLE norm {label}")
+    _expect(gathered_stats, (1, 1, BRANCHES, count * fp.TILE * STATS_TILES), BF16, "PLE gathered stats")
+    mesh = x.device()
+    local_tiles = count * LOCAL_TILES  # a chip's tiles of the gathered tensor: K and Q alternating
+    spare = gf.TRANSPORT["partials"]
+    links = fold_links(mesh, count, spare) if links is None else links
+    if not 1 <= links <= count or count % links:
+        raise ValueError(f"{count} norm cores cannot each keep to one of {links} transport cores")
+    transports = list(spare[:links])
+    cores, workers = _norm_cores(count)
+    if {(c.x, c.y) for c in cores} & {(c.x, c.y) for c in transports}:
+        raise RuntimeError(f"a transport core {transports} is one of the PLE norm cores")
+    out = fp.allocate((1, 1, BRANCHES, TP_SIZE * count * LOCAL_HIDDEN), BF16, ttnn.TILE_LAYOUT, mesh)
+    everyone = gr._core_set(cores + transports)
+    noc = gr.noc_map(mesh)
+    scaler_bits, scaler_dtype = gr.avg_scaler("chain")
+    cbs = [
+        fp.cb_descriptor(0, BF16, TILE_BF16, LOCAL_TILES, workers),
+        fp.cb_descriptor(1, BF16, TILE_BF16, STATS_TILES, workers),
+        fp.cb_descriptor(2, scaler_dtype, fp.TILE_BYTES[scaler_dtype], 1, workers),
+        fp.cb_descriptor(3, BF16, TILE_BF16, 1, workers),
+        fp.cb_descriptor(4, FP32, TILE_FP32, LOCAL_TILES, workers),
+        fp.cb_descriptor(5, FP32, TILE_FP32, 1, workers),
+        fp.cb_descriptor(6, FP32, TILE_FP32, 1, workers),
+        fp.cb_descriptor(7, FP32, TILE_FP32, LOCAL_TILES, workers),
+        fp.cb_descriptor(16, BF16, TILE_BF16, LOCAL_TILES, workers),
+        fp.cb_descriptor(FOLD_NORMS_SCRATCH_CB, BF16, TILE_BF16, local_tiles // links, everyone),
+    ]
+    semaphores = [fp.semaphore_descriptor(sem, everyone) for sem in (gf.SEM_GO, gf.SEM_SCRATCH, gf.SEM_DONE)]
+    reader = gr._reader(
+        workers,
+        [(gathered_stats, 1), (x, 0), (weight, 4)],
+        [(gr.CONST_SCALER, 2), (gr.CONST_COL_SCALAR, 3)],
+        [
+            (
+                core,
+                (
+                    [
+                        gr._stream(gathered_stats, 1, STATS_TILES, i, count, 0, STATS_TILES),
+                        gr._stream(src, 1, LOCAL_TILES, 0, 1, 0, 4),
+                        gr._stream(gamma, 1, LOCAL_TILES, 0, 1, 0, 4),
+                    ],
+                    [scaler_bits, gr._bits(EPS)],
+                ),
+            )
+            for i, (core, src, gamma) in enumerate(zip(cores, inputs, weights))
+        ],
+    )
+    compute = fp.compute_kernel(NORM_COMPUTE, workers, [LOCAL_TILES, STATS_TILES, NORM_BATCH, 16], fp32_dest=True)
+
+    def kernels(rank):
+        # norm core i of chip `rank`: its tile t (the chip's tile i + count * t) into its transport core's scratch slot
+        # (i + count * t) // links and into the chip's own page rank * local_tiles + i + count * t
+        runtime = []
+        for i, core in enumerate(cores):
+            nx, ny = noc[(transports[i % links].x, transports[i % links].y)]
+            runtime.append(
+                (core, [i // links, count // links, nx, ny, out.buffer_address(), rank * local_tiles + i, count])
+            )
+        writer = fp.writer_kernel(
+            NORM_FOLD_WRITER,
+            workers,
+            [16, FOLD_NORMS_SCRATCH_CB, LOCAL_TILES, NORM_BATCH, gf.SEM_SCRATCH] + fp.accessor_args(out),
+            runtime,
+        )
+        return [reader, compute, writer]
+
+    spec = gf.Transport(
+        out,
+        out,
+        FOLD_NORMS_SCRATCH_CB,
+        local_tiles,
+        gf.SOURCE_PRODUCERS,
+        "partials",
+        spare,
+        page_strides=(1, local_tiles),
+    )
+    meta = fp.program_meta(  # normalize's operands in, every chip's normalized tiles landing in the gathered pages
+        NAME,
+        "normalize_gather",
+        BRANCHES,
+        reads=(*inputs, gathered_stats, *weights),
+        dram_bytes=TP_SIZE * local_tiles * TILE_BF16,
+        l1_bytes=local_tiles * TILE_BF16,
+        flops=count * 4 * BRANCHES * LOCAL_HIDDEN,
+        cores=count + links,
+        outputs=((out, None),),
+    )
+    fp.run_program(
+        [*inputs, gathered_stats, *weights, out],
+        gf.transport_mesh_program(mesh, [spec], semaphores=semaphores, cbs=cbs, kernels=kernels, links=links),
+        meta=meta,
+    )
+    return fp.stamp_topology(out, query)
 
 
 def group_norm_composed(x, gathered_stats, weight, compute_config, *, memory_config=ttnn.DRAM_MEMORY_CONFIG):
@@ -186,8 +431,15 @@ def gate(key_global, query_global, value, *, debug: bool = False):
     bf16 TILE ``[1,1,1,640]`` -> gated bf16 ``[1,1,4,640]``.  ``debug`` also returns the fp32 gate tile (the scaled
     sum, column 0 rows 0-3) and the fp32 coefficient tile as ``[1,1,32,32]`` tensors."""
 
-    _expect(key_global, (1, 1, BRANCHES, HIDDEN), BF16, "PLE key global norm")
-    _expect(query_global, (1, 1, BRANCHES, HIDDEN), BF16, "PLE query global norm")
+    # A paired gather interleaves K and Q tiles within each rank. Both accessors
+    # use the same buffer and the reader restores the original per-input order.
+    paired = query_global is None
+    if paired:
+        _expect(key_global, (1, 1, BRANCHES, 2 * HIDDEN), BF16, "PLE paired global norms")
+        query_global = key_global
+    else:
+        _expect(key_global, (1, 1, BRANCHES, HIDDEN), BF16, "PLE key global norm")
+        _expect(query_global, (1, 1, BRANCHES, HIDDEN), BF16, "PLE query global norm")
     _expect(value, (1, 1, 1, LOCAL_HIDDEN), BF16, "PLE value projection")
     mesh = key_global.device()
     scale, zero = constants(mesh)
@@ -218,11 +470,13 @@ def gate(key_global, query_global, value, *, debug: bool = False):
         [GLOBAL_TILES, LOCAL_TILES]
         + sum((fp.accessor_args(t) for t in (key_global, query_global, value, scale, zero)), []),
         [(core, [t.buffer_address() for t in (key_global, query_global, value, scale, zero)] + [0, 0])],
+        defines=[("PLE_PAIRED", "1")] if paired else [],
     )
     compute = fp.compute_kernel(
         GATE_COMPUTE,
         one,
         [GLOBAL_TILES, LOCAL_TILES, int(debug), GATE_ROW_SFPU],
+        defines=[("PLE_HOIST", "1")] if HOIST_GATE and GATE_ROW_SFPU else [],
         fp32_dest=True,
         unpack_to_dest_fp32=(2, 4, 5, 6, 7, 8),
     )
@@ -232,14 +486,15 @@ def gate(key_global, query_global, value, *, debug: bool = False):
         [LOCAL_TILES, int(debug)] + sum((fp.accessor_args(t) for t in (out, dbg[0], dbg[1])), []),
         [(core, [out.buffer_address(), dbg[0].buffer_address(), dbg[1].buffer_address(), 0])],
     )
-    io = [key_global, query_global, value, scale, zero, out] + (dbg if debug else [])
+    norms = [key_global] if paired else [key_global, query_global]
+    io = [*norms, value, scale, zero, out] + (dbg if debug else [])
     # the two global norms, the value row and the constants in, the gated block out; the fp32 product and sum over
     # the 4 x 2560 gate inputs, the scalar chain, the value repeated and gated
     meta = fp.program_meta(
         NAME,
         "gate",
         BRANCHES,
-        reads=(key_global, query_global, value, scale, zero),
+        reads=(*norms, value, scale, zero),
         writes=(out, *(dbg if debug else [])),
         flops=4 * BRANCHES * HIDDEN + 8 * BRANCHES + BRANCHES * LOCAL_HIDDEN,
         cores=1,
@@ -398,11 +653,14 @@ def _group_norm(module, x, weight):
 
     from models.demos.blackhole.qwen38_flash_next.ttnn.contracts import TensorPlacement
 
-    s = stats(x)
-    s.update_tensor_topology(x.tensor_topology())
-    module.mesh_contract.validate_tensor(s, placement=TensorPlacement.HIDDEN_SHARDED, shard_dim=3)
-    gathered = ttnn.all_gather(s, dim=3, cluster_axis=TP_AXIS, memory_config=ttnn.DRAM_MEMORY_CONFIG)
-    ttnn.deallocate(s)
+    if FOLD_STATS:
+        gathered = stats_gather(x)
+    else:
+        s = stats(x)
+        s.update_tensor_topology(x.tensor_topology())
+        module.mesh_contract.validate_tensor(s, placement=TensorPlacement.HIDDEN_SHARDED, shard_dim=3)
+        gathered = ttnn.all_gather(s, dim=3, cluster_axis=TP_AXIS, memory_config=ttnn.DRAM_MEMORY_CONFIG)
+        ttnn.deallocate(s)
     module.mesh_contract.validate_tensor(gathered, placement=TensorPlacement.REPLICATED)
     out = normalize(x, gathered, weight)
     ttnn.deallocate(gathered)

@@ -62,11 +62,73 @@ class Regions:
                     stamps=self.stamps)
 
 
+class RowsAct:
+    """The activation region of the op's rows launches (``op.parts(rows=R)``: the LM head at R rows, the PLE's projections at R
+    rows).  The image of R rows is ``op.image_bytes(R)`` bytes.  Up to four rows it lies below the GO word of OneShot's
+    activation region (``act_t``; it ends before the region's ids slot, which the install zeroes and nothing of the op writes),
+    so the launch takes that region as the one-row launch does.  From five rows it does not fit, and the launches take a region
+    of their own: the image and a GO word after it (uploaded from zeros on the streamers, which are the cores that read its GO
+    word).  ``reserve`` asks for it and ``allocate`` makes it.  L1 is allocated in lockstep, so it is 41,024 more bytes of L1
+    on every core, and P_1's one-row launches do not have that room: on the chips a one-row GDN route launch's buffers ended
+    320 bytes above the lowest L1 tensor with the region live.  So the region lives only while P_R is in: rows_served
+    allocates it at the switch to P_R with the rig's other L1 tensors and frees it at the switch to P_1 (``release``).  It
+    must come back at the same address, which the traces of a pass hold; ``allocate`` raises if it does not."""
+
+    def __init__(self, mesh, geo, act_t):
+        self.mesh, self.geo, self.act_t = mesh, geo, act_t
+        self.own, self.own_rows, self.address = None, 0, None
+
+    def fits(self, rows: int) -> bool:
+        return self.act_t is not None and op.image_bytes(rows) <= fl.ACT["ACT_IDS"]
+
+    def reserve(self, rows: int) -> None:
+        """Ask for launches at ``rows`` rows: a region of its own when OneShot's is too small (``allocate`` makes it)."""
+
+        if self.fits(rows) or (self.own_rows and op.image_bytes(rows) <= op.image_bytes(self.own_rows)):
+            return
+        if self.address is not None:
+            raise RuntimeError(f"the rows activation region holds {self.own_rows} rows; {rows} were asked for after it was allocated")
+        self.own_rows = rows
+
+    def allocate(self):
+        """The region of its own, if ``reserve`` asked for one (else None): a new L1 tensor, not inside a trace.  Whoever calls
+        frees it (``release``; rows_served's rig frees it with its own L1 tensors at the switch to P_1)."""
+
+        if not self.own_rows:
+            return None
+        self.own = fl.sharded_l1(self.mesh, self.geo.streamers, op.image_bytes(self.own_rows) + 64)
+        address = int(self.own.buffer_address())
+        if self.address is not None and address != self.address:
+            raise RuntimeError(f"the rows activation region came back at {address}, not {self.address}: the traces of a pass hold the old address")
+        self.address = address
+        return self.own
+
+    def release(self, deallocate: bool = True) -> None:
+        """The region is gone (``deallocate`` False: its owner freed it), so that P_1's launches have its L1."""
+
+        if self.own is not None and deallocate:
+            ttnn.deallocate(self.own)
+        self.own = None
+
+    def region(self, rows: int):
+        """-> (the L1 tensor the launch lists, the image's address, the GO word's offset from it)."""
+
+        if self.fits(rows):
+            return self.act_t, int(self.act_t.buffer_address()), fl.ACT["ACT_GO"]
+        if not self.own_rows or op.image_bytes(rows) > op.image_bytes(self.own_rows):
+            raise RuntimeError(f"no activation region for {rows} rows (RowsAct.reserve)")
+        if self.own is None:
+            raise RuntimeError(f"the activation region for {rows} rows is not allocated (RowsAct.allocate, at the switch to P_R)")
+        return self.own, int(self.own.buffer_address()), op.image_bytes(self.own_rows)
+
+
 class FusedLmHead:
     """Stands in for today's ``Qwen38TTNNLMHead`` (``today``): the call runs the op, the rest is today's."""
 
     def __init__(self, today, mode: str, geo, regions: Regions, block_w: int = 0):
         self._today, self._mode, self._geo, self._regions, self._block_w = today, mode, geo, regions, block_w
+        self._rows_act = None  # RowsAct once ``enable_rows`` ran: calls of 2 to ``_rows_max`` rows run the op's rows form
+        self._rows_max = 0
         mesh = today.mesh_device
         self._token = fp.allocate([1, 1, 1, ref.TILE], ttnn.float32, ttnn.TILE_LAYOUT, mesh) if mode == "both" else None
         self._candidates = fp.allocate([1, 1, 1, 2 * ref.RING * ref.TOPK], ttnn.float32, ttnn.ROW_MAJOR_LAYOUT, mesh) if mode == "both" else None
@@ -80,17 +142,58 @@ class FusedLmHead:
 
         today = self._today
         rows = int(hidden_shard.shape[2])
+        if 2 <= rows <= self._rows_max:  # opt-in (enable_rows): the verify pass's rows in one launch
+            return self._call_rows(hidden_shard, rows)
         if rows != 1:  # the op runs one row (decode); prefill keeps today's head
             return today(hidden_shard)
-        full_hidden = ttnn.all_gather(hidden_shard, dim=3, cluster_axis=TP_AXIS, memory_config=ttnn.DRAM_MEMORY_CONFIG)
+        # The logits hub reads the gathered row once, before releasing the
+        # streamers. Keep these 80 tiles in interleaved L1 until it launches.
+        target = ttnn.L1_MEMORY_CONFIG if self._mode == "logits" else ttnn.DRAM_MEMORY_CONFIG
+        full_hidden = ttnn.all_gather(hidden_shard, dim=3, cluster_axis=TP_AXIS, memory_config=target)
         logits = fp.allocate([1, 1, 1, ref.LOCAL_VOCAB], ttnn.bfloat16, ttnn.TILE_LAYOUT, today.mesh_device)
+        # Five streamers per bank. Four reads each gave the best tested
+        # logits throughput on the 1x4 mesh. Leave candidate generation
+        # and other users of the shared op at their existing depth.
+        depth = 4 if self._mode == "logits" else op.F_DEPTH
         p = op.parts(today.mesh_device, self._geo, today.weights.lm_head_chunks, full_hidden, mode=self._mode, logits=logits,
-                     token=self._token, candidates=self._candidates, block_w=self._block_w, **self._regions.kwargs())
+                     token=self._token, candidates=self._candidates, block_w=self._block_w, f_depth=depth,
+                     **self._regions.kwargs())
         ttnn.generic_op(p.tensors + self._regions.tensors, op.program(p))
         ttnn.deallocate(full_hidden)
         today._mark_vocab_shard(logits, rows=1)  # today's topology and contract check
         self._last = logits if self._mode == "both" else None
         return Qwen38ShardedLogits(tensor=logits, vocab_ranges=today.weights.vocab_ranges, global_shape=(1, 1, 1, VOCAB_SIZE))
+
+    def enable_rows(self, rows: int, rows_act: RowsAct | None = None) -> RowsAct:
+        """Calls of 2 to ``rows`` hidden rows run the op's rows form (off until this is called; mode ``logits`` only).  The
+        rows share one read of the vocabulary; each row's sums are the one-row launch's (the same K blocks)."""
+
+        if self._mode != "logits":
+            raise ValueError(f"the LM head at R rows writes the logits alone (mode 'logits'), this one is mode {self._mode!r}")
+        if not 2 <= rows <= op.ROWS_MAX:
+            raise ValueError(f"the LM head at R rows: 2 to {op.ROWS_MAX} rows, got {rows}")
+        if self._rows_act is None:
+            self._rows_act = rows_act if rows_act is not None else RowsAct(self._today.mesh_device, self._geo, self._regions.act_t)
+        self._rows_act.reserve(rows)
+        self._rows_max = max(self._rows_max, rows)
+        return self._rows_act
+
+    def disable_rows(self) -> None:
+        self._rows_max = 0
+
+    def _call_rows(self, hidden_shard, rows: int):
+        from models.demos.blackhole.qwen38_flash_next.ttnn.embedding import TP_AXIS, VOCAB_SIZE, Qwen38ShardedLogits
+
+        today = self._today
+        full_hidden = ttnn.all_gather(hidden_shard, dim=3, cluster_axis=TP_AXIS, memory_config=ttnn.DRAM_MEMORY_CONFIG)
+        logits = fp.allocate([1, 1, rows, ref.LOCAL_VOCAB], ttnn.bfloat16, ttnn.TILE_LAYOUT, today.mesh_device)
+        region, act, go_off = self._rows_act.region(rows)
+        p = op.parts(today.mesh_device, self._geo, today.weights.lm_head_chunks, full_hidden, mode="logits", logits=logits,
+                     block_w=self._block_w, act=act, go_off=go_off, rows=rows)
+        ttnn.generic_op(p.tensors + [region], op.program(p))
+        ttnn.deallocate(full_hidden)
+        today._mark_vocab_shard(logits, rows=rows)  # today's topology and contract check
+        return Qwen38ShardedLogits(tensor=logits, vocab_ranges=today.weights.vocab_ranges, global_shape=(1, 1, rows, VOCAB_SIZE))
 
     def greedy_token(self, logits) -> torch.Tensor:
         if self._last is None or logits.tensor is not self._last:

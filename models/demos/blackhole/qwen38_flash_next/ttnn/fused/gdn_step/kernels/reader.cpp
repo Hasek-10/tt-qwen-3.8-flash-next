@@ -278,8 +278,18 @@ void kernel_main() {
 #ifdef GDN_GATES_FIRST
         // the gates' tiles first, on every core (a receiver too): read, edited and pushed before the conv's inputs land
         noc_async_read_set_trid(TRID_GATES);
+#if defined(GDN_GATE_ROWS) && defined(GDN_FAST_READS) && GDN_SPLIT > 1
+        // Only lane zero is decoded here. A and B broadcast one of twelve
+        // values from face 0. Decay spreads the first FP32 vector over DST.
+        static_assert(HEADS <= 16);
+        for (uint32_t t = 0; t < 2; ++t) {
+            noc_async_read(p.get_noc_addr(ab_ids[t], 0), ab_l1 + t * BF16_TILE, 64);
+            noc_async_read(dtna.get_noc_addr(dtna_ids[t], 0), dtna_l1 + t * FP32_TILE, 256);
+        }
+#else
         read_tiles_at(ab_l1, p, ab_ids, 2, BF16_TILE);
         read_tiles_at(dtna_l1, dtna, dtna_ids, 2, FP32_TILE);
+#endif
         noc_async_read_set_trid(0);
 #endif
         auto finish_item = [&]() {

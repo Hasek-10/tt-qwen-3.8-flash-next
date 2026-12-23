@@ -29,6 +29,7 @@
 
 // ---- the streamers' region
 constexpr uint32_t QC_GO = 0;
+constexpr uint32_t QC_COMPLETE = 64;   // the position on the device: the count of complete blocks, from the hub before GO_PROJ
 constexpr uint32_t QC_PARAM = 128;     // word 0 the nibbles fixed so far (at the emit, the key); word 1 the tail block | its rows
                                        // << 16; from +16 a u16 quota a core
 constexpr uint32_t QC_STAMP = 256;
@@ -47,6 +48,27 @@ constexpr uint32_t QC_REGION = 32768;
 
 // ---- the hub's region
 constexpr uint32_t QH_NC = 8;          // the exchange index for NCRISC
+// the position on the device: where BRISC's read of the position scalar lands (NCRISC reads it).  A DRAM read on Blackhole needs its
+// L1 destination at the source's offset within 64 bytes, and the scalar's page starts a DRAM page, so the slot is 64-byte aligned
+// (past the stamps, below the histogram exchange)
+constexpr uint32_t QH_POS = 448;
+// The position on the device (SERVING.md 5.1).  The hub's runtime argument 7 is QC_POS_DEVICE and its first front argument the
+// DRAM address of the device position scalar; a streamer's "tile rows here" word has QC_ROWS_DERIVED set and its low byte is the
+// chip's rank in the line (the compute's word also carries the core's index from bit 8): the core scores the key tile rows
+// r = rank + QC_ROW_RING (core + QH_CORES k) for k = 0, 1, .. while r < the tile rows that hold the complete blocks.
+constexpr uint32_t QC_POS_DEVICE = 0xFFFFFFFFu, QC_ROWS_DERIVED = 0x80000000u, QC_ROW_RING = 4;
+struct QcRows {
+    uint32_t count, first;
+    bool derived;
+};
+// rows_word: the launch's "tile rows here" argument; complete: the count of complete blocks
+inline __attribute__((always_inline)) QcRows qc_rows(uint32_t rows_word, uint32_t core, uint32_t complete) {
+    if (!(rows_word & QC_ROWS_DERIVED)) {
+        return {rows_word, 0, false};
+    }
+    const uint32_t tile_rows = (complete + 31) >> 5, first = (rows_word & 0xFF) + QC_ROW_RING * core, stride = QC_ROW_RING * 40;
+    return {tile_rows > first ? (tile_rows - first + stride - 1) / stride : 0, first, true};
+}
 constexpr uint32_t QH_SCRATCH = 64;
 constexpr uint32_t QH_PARAM = 128;
 constexpr uint32_t QH_STAMP = 256;
@@ -85,8 +107,29 @@ constexpr uint32_t QS_CS = QS_W + 4096;            // cos | sin of the position 
 constexpr uint32_t QS_TMP = QS_CS + 1024;          // landing: four table rows of 128 bytes, then the input's 40 half rows, 64 apart
 constexpr uint32_t QS_RING = QS_TMP + 512 + 2560;  // a tile a QSA layer: the open block's raw index keys (512 bytes a position), and
                                                    // from 2,048 their first two rows swapped (256 bytes a position)
+#ifdef PD_QSA_MAXSUB
+static_assert(QS_RING + 13 * 4096 == 503808 + 13 * 4096, "PD_QSA_MAXSUB: the hub's areas lie behind the thirteenth ring");
+#endif
 #endif
 
+#ifdef PD_QSA_MAXSUB
+// PD_QSA_MAXSUB (the draft layer's launch: b1/ROWS_PROGRAM.md 5.17, qsa_maxsub.py): the attention subtracts each head's maximum score.  After the gather
+// every core writes its six maxima (a float each, 32 bytes) to its slot in the hub and counts on DONE 0; the hub takes the largest a head, rounds it up to
+// bfloat16 and multicasts -M as six one-row tiles behind the six queries and the unit row (tile 49 on) and a flag word; the cores' second scoring adds the
+// tile to every score.  The hub's two areas lie behind the thirteenth ring, inside the hub range (565,376 bytes): the maxima, then the six tiles.
+// A NoC write lands right only when its source and its destination have the same offset within 64 bytes (as every transfer of these kernels has): the
+// core's maxima, their slots in the hub, the flag word and the hub's scratch word are all 64-byte aligned.
+constexpr uint32_t QH_MAXS = 503808 + 13 * 4096;        // the hub's offsets: 40 cores x 64 bytes, six floats used (QS_RING + 13 rings; checked below with STEP)
+constexpr uint32_t QH_SHIFT = QH_MAXS + 40 * 64;        // six bfloat16 one-row tiles of 64 bytes
+constexpr uint32_t QH_MSTAMP = 27;                      // stamp words 27..30: the phase entered, DONE 0 as last seen, the count it waited for, the shift sent
+constexpr uint32_t QC_SHIFT_TILE = 49;                  // the streamers' region: the tile of head 0 in the query tiles (48 queries, the unit row)
+constexpr uint32_t QC_SHIFT_FLAG = 1536 + 55 * 64;      // (QC_Q's tile 55, 64-byte aligned) 0x80000001 once the hub has sent the shift; the reader clears it at a launch's start
+                                                        // (never the compute: three threads wait on it)
+constexpr uint32_t QC_MPROG = 272;                      // two words behind the core's four stamps: the compute's progress, the writer's (the host reads them)
+constexpr uint32_t QC_MAXOUT = 1536 + 56 * 64;          // (QC_Q's tile 56, 64-byte aligned) 32 bytes of a core's own: its six maxima on their way
+static_assert(QC_SHIFT_FLAG % 64 == 0 && QC_MAXOUT % 64 == 0 && QH_MAXS % 64 == 0 && QH_SHIFT % 64 == 0 && QC_MAXOUT + 64 <= 6144, "PD_QSA_MAXSUB: 64-byte alignment");
+static_assert(QH_SHIFT + 6 * 64 <= 565376, "PD_QSA_MAXSUB: the hub range");
+#endif
 constexpr uint32_t QC_ROUNDS = 4;
 #ifdef FRONT
 constexpr uint32_t QC_GB = 2;

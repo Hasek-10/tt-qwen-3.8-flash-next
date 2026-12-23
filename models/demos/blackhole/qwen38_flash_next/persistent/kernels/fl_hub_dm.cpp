@@ -134,6 +134,33 @@ FORCE_INLINE void token() {
 // Merge the five ranked ranges (fl_rank.h) into the ten largest, descending; ranges are in index order, so the first
 // of equal keys has the lower index.
 FORCE_INLINE void merge_top10(uint32_t records, uint32_t* ids) {
+#ifdef PD_TAIL_EARLY
+    // Keep one cursor per sorted range. Strict comparisons in increasing
+    // range order preserve the smaller global index on tied keys.
+    static_assert(RANK_PARTS == 5);
+    const int32_t* rec = reinterpret_cast<const int32_t*>(records);
+    const int32_t* p0 = rec;
+    const int32_t* p1 = rec + 32;
+    const int32_t* p2 = rec + 64;
+    const int32_t* p3 = rec + 96;
+    const int32_t* p4 = rec + 128;
+#pragma GCC unroll 1
+    for (uint32_t j = 0; j < 10; ++j) {
+        const int32_t k0 = *p0, k1 = *p1, k2 = *p2, k3 = *p3, k4 = *p4;
+        const int32_t* win = k1 > k0 ? p1 : p0;
+        int32_t best = k1 > k0 ? k1 : k0;
+        if (k2 > best) { win = p2; best = k2; }
+        if (k3 > best) { win = p3; best = k3; }
+        if (k4 > best) { win = p4; }
+        ids[j] = static_cast<uint32_t>(win[10]);
+        // Before the last iteration no range can have consumed ten.
+        if (win == p0) { ++p0; }
+        else if (win == p1) { ++p1; }
+        else if (win == p2) { ++p2; }
+        else if (win == p3) { ++p3; }
+        else { ++p4; }
+    }
+#else
     uint32_t at[RANK_PARTS] = {};
     int32_t head[RANK_PARTS];
     const int32_t* rec = reinterpret_cast<const int32_t*>(records);
@@ -150,6 +177,7 @@ FORCE_INLINE void merge_top10(uint32_t records, uint32_t* ids) {
         ids[j] = static_cast<uint32_t>(rec[32 * best + 10 + at[best]]);
         head[best] = ++at[best] < 10 ? rec[32 * best + at[best]] : static_cast<int32_t>(0x80000000);
     }
+#endif
 }
 #endif
 

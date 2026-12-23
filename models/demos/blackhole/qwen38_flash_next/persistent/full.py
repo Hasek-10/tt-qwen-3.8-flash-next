@@ -11,6 +11,11 @@ final hidden state and, with ``--observe``, every layer's output residual are sa
 a trace (``prepare_decode_inputs`` + ``forward_decode_prepared``: device work only) and launched ``--time`` times.
 
     python -m ...persistent.full --path hybrid --out DIR --time 120 --observe
+
+Faster tries (all off by default; ``state_snapshot.py`` and ``variants.py``): ``--save-state DIR`` writes the decode state after
+the fill (or after ``--save-at`` tokens) and ``--load-state DIR`` starts from it in place of the fill; ``--state-selfcheck K``
+saves, runs the last K tokens, restores and runs them again, in one process; ``--reference NPZ`` compares the run's arrays
+with a reference run's; ``--variants FILE`` builds the model once and runs a list of option sets on it.
 """
 
 from __future__ import annotations
@@ -218,6 +223,38 @@ def forced(model, tokens, state, first_retains: bool):
     return np.stack(rows), state
 
 
+def forced_row(model, h, state, token: int, observe: bool, fused_gdn=None):
+    """One teacher-forced token with everything the 51-token run saves.  -> (the state after, {"logits", "hidden", "final"
+    and, observing, "layers": every layer's output residual}).  The prepared form, as forward_decode_prepared calls it,
+    plus the layer observer.  The eager form cannot run in this clone: with the fused PLE bound, ``ple_layer_fused`` hands a
+    step without a prepared row back to ``_apply_ple``, which calls it again (RecursionError at layer 1)."""
+
+    seen = []
+
+    def observer(index, residual, layer_state, aux):
+        if fused_gdn is not None and fused_gdn.observe_late(index):  # its launch runs with the next layer's
+            seen.append(None)
+            return
+        if seen and seen[-1] is None:  # the pair's first layer: its residual, from the pair's launch
+            seen[-1] = h.download_sharded(fused_gdn.early).reshape(-1).numpy().astype(np.float32)
+        seen.append(h.download_sharded(residual).reshape(-1).numpy().astype(np.float32))
+
+    prepared = model.prepare_decode_inputs(int(token), state)
+    output = model.forward_decode(prepared.input_token_id, state, return_logits=True, retain_hidden=True, retain_hyper_residual=True,
+                                  layer_observer=observer if observe else None, _prepared_inputs=prepared)
+    state = output.state
+    prepared.release()
+    full = model.model_io.lm_head.gather_full_logits(output.logits)
+    row = {"logits": ttnn.to_torch(ttnn.get_device_tensors(full)[0]).float().reshape(-1).numpy()}
+    ttnn.deallocate(full)
+    row["hidden"] = h.download_sharded(output.hidden_sharded).reshape(-1).numpy()
+    row["final"] = h.download_sharded(output.hyper_residual_sharded).reshape(-1).numpy()
+    if observe:
+        row["layers"] = np.stack(seen)
+    output.release_tensors()
+    return state, row
+
+
 def kl(p_logits: np.ndarray, q_logits: np.ndarray) -> np.ndarray:
     """KL(p || q) per row of two [n, vocabulary] logit arrays."""
 
@@ -226,11 +263,14 @@ def kl(p_logits: np.ndarray, q_logits: np.ndarray) -> np.ndarray:
     return (lp.exp() * (lp - lq)).sum(-1).numpy()
 
 
-def traced_step(mesh, model, state, token: int, n: int):
+def traced_step(mesh, model, state, token: int, n: int, batches: int = 3, with_trace=None):
     """The step at the current position, untraced once (it compiles that position's programs: today's QSA is not the same
     programs at every position), rolled back through today's snapshot, then captured and launched n times back to back, three
-    times.  -> (us a launch, the state after, the trace's logits).  A failure inside the capture exits 3 (closing the mesh
-    then hangs)."""
+    times (``batches``).  -> (us a launch, the state after, the trace's logits).  A failure inside the capture exits 3
+    (closing the mesh then hangs).  ``with_trace(replay)``: called before the trace is released, with ``replay(k)``: the trace
+    k times back to back, the device synchronised before and after -> the microseconds it took (``--chain-log``).  An
+    exception it raises is not the capture's: the trace is released as after any step, and it is raised then (a variant
+    session records the variant as failed, exit 4, and goes on; exit 3 is a hang's, and the runners reset the board on it)."""
 
     kw = dict(return_logits=True, retain_hidden=False, retain_hyper_residual=False)
     prepared = model.prepare_decode_inputs(token, state)
@@ -247,21 +287,30 @@ def traced_step(mesh, model, state, token: int, n: int):
         ttnn.end_trace_capture(mesh, trace, cq_id=0)
         ttnn.execute_trace(mesh, trace, cq_id=0, blocking=True)
         first = ttnn.to_torch(ttnn.get_device_tensors(model.model_io.lm_head.gather_full_logits(output.logits))[0]).float().reshape(-1).numpy()
-        runs = []
-        for _ in range(3):
+        def replay(k: int) -> float:
             ttnn.synchronize_device(mesh)
             t0 = time.perf_counter()
-            for _ in range(n):
+            for _ in range(k):
                 ttnn.execute_trace(mesh, trace, cq_id=0, blocking=False)
             ttnn.synchronize_device(mesh)
-            runs.append((time.perf_counter() - t0) * 1e6 / n)
+            return (time.perf_counter() - t0) * 1e6
+
+        runs = [replay(n) / n for _ in range(batches)]
+        failure = None
+        if with_trace is not None:
+            try:
+                with_trace(replay)
+            except Exception as error:  # noqa: BLE001 - raised below, once the trace is released
+                failure = error
         ttnn.release_trace(mesh, trace)
-        return runs, output.state, untraced, first
     except BaseException:
         traceback.print_exc()
         sys.stdout.flush()
         sys.stderr.flush()
         os._exit(3)
+    if failure is not None:
+        raise failure
+    return runs, output.state, untraced, first
 
 
 def traced_layer(mesh, h, model, state, index: int, residual_host: np.ndarray, n: int, one=None, extra_keep=(), token: int = 0) -> dict:
@@ -298,9 +347,12 @@ def traced_layer(mesh, h, model, state, index: int, residual_host: np.ndarray, n
             layer_state.ple.token_context = None if ctx is None else ctx.clone()
         ttnn.synchronize_device(mesh)
         source = residual if one is None else one.residual
+        # The variant still owns the original QSA view at teardown. Keep that
+        # checkpoint through capture, then discard the trace's branch once.
+        checkpoint = layer.snapshot_state(layer_state) if qsa else None
         try:
             trace = ttnn.begin_trace_capture(mesh, cq_id=0)
-            result = layer.forward_decode(source, layer_state, **kw)
+            result = layer.forward_decode(source, layer_state, retain_input_state=qsa, **kw)
             ttnn.end_trace_capture(mesh, trace, cq_id=0)
             runs = []
             for _ in range(3):
@@ -311,6 +363,8 @@ def traced_layer(mesh, h, model, state, index: int, residual_host: np.ndarray, n
                 ttnn.synchronize_device(mesh)
                 runs.append((time.perf_counter() - t0) * 1e6 / n)
             ttnn.release_trace(mesh, trace)
+            if qsa:
+                layer.restore_state(result.state, checkpoint)
         except BaseException:
             traceback.print_exc()
             sys.stdout.flush()
@@ -337,7 +391,7 @@ def hub_line(one, r: dict) -> str:
         r["hub"] = hub_stamps(one)
         w = r["hub"]["words_us"][0]
         span = lambda v: v is not None and -2000 < v < 2000  # words left from an older launch lie seconds away
-        last = max(i for i, v in enumerate(w[:30]) if span(v) and v >= 0)
+        last = max(i for i, v in enumerate(w[:22]) if span(v) and v >= 0)  # a step's marks (words 22 to 27: --edge-stamps')
         line = f"; hub chip 0: step {w[last]:.1f} us to word {last}"
         if span(w[31]) and span(w[30]) and w[31] < 0:
             line += f", handoffs {w[30] - w[31]:.1f} us after its start, then {-w[30]:.1f} us to the step's start"
@@ -345,6 +399,77 @@ def hub_line(one, r: dict) -> str:
     except Exception as e:
         r["hub"] = {"error": repr(e)}
         return f"; hub stamps: {e!r}"
+
+
+def chain_log(a, built, rec: dict, say):
+    """``--chain-log N``: -> ``traced_step``'s keywords: its ``with_trace`` (nothing without the option): N more replays of the
+    traced step with the route hubs' launch log (chain_log.py), its record in ``rec["chain"]`` and its lines to ``say``."""
+
+    if not getattr(a, "chain_log", 0):
+        return {}
+    if built.one is None:
+        raise SystemExit("--chain-log reads the route hubs' launch log: --path hybrid with --one-program")
+    from models.demos.blackhole.qwen38_flash_next.persistent import chain_log as chain
+
+    def after(replay):
+        # inside traced_step's capture, where any exception exits 3 (a hang's code): the log's own refusal is a line
+        try:
+            rec["chain"] = chain.measure(built.one, replay, a.chain_log)
+            text = chain.lines(rec["chain"])
+        except (RuntimeError, SystemExit) as error:
+            rec["chain"], text = {"error": str(error)}, [f"== chain: not measured: {error}"]
+        for line in text:
+            say(line)
+
+    return {"with_trace": after}
+
+
+def phase_layers(a, model) -> dict:
+    """``--time-phases``: layer -> its launch's kind (``timeline.KINDS``); "auto" takes one layer of each kind."""
+
+    from models.demos.blackhole.qwen38_flash_next.persistent import timeline
+    from models.demos.blackhole.qwen38_flash_next.ttnn.layer import Qwen38TTNNLayerType
+
+    if not a.time_phases:
+        return {}
+    types = ["qsa" if layer.layer_type is Qwen38TTNNLayerType.QSA else "gdn" for layer in model.layers]
+    if a.time_phases == "auto":
+        return {layer: kind for kind, layer in timeline.pick(types).items()}
+    return {int(v): timeline.kind_of(types, int(v)) for v in a.time_phases.split(",") if v}
+
+
+def oracle_residual(oracle: str, tokens: int):
+    """layer -> the oracle's residual entering it at the prompt's last token (a layer's time does not depend on its values)."""
+
+    data = np.load(oracle)
+    return lambda index: data[f"layer{index - 1}"][tokens - 1]
+
+
+def layers_alone(mesh, h, model, state, built, a, token: int, x_of, say) -> list:
+    """``--time-layers`` and ``--time-phases``, after the timed step (last: a layer's trace leaves that layer's state at a point
+    of its own): each layer alone as a trace (``traced_layer``), its line, and for a ``--time-phases`` layer every stamp word
+    of its last launch as a table (``timeline.py``).  ``x_of(layer)``: the residual entering the layer.  -> the records."""
+
+    from models.demos.blackhole.qwen38_flash_next.persistent import timeline
+
+    one, step, fused_gdn = built.one, built.step, built.gdn_route
+    phases = phase_layers(a, model)
+    if phases and one is None:
+        raise SystemExit("--time-phases reads the launches' stamps: --path hybrid")
+    if fused_gdn is not None:
+        fused_gdn.pairing = False  # a layer timed alone runs alone
+    out = []
+    for index in dict.fromkeys([*(int(v) for v in a.time_layers.split(",") if v), *phases]):
+        if one is not None:
+            one.install(model.layers[index], index)  # as between two layers: no copy of the residual
+        r = traced_layer(mesh, h, model, state, index, x_of(index), 200, one, extra_keep={id(step.out)} if step is not None else (), token=token)
+        hub = hub_line(one, r)
+        out.append(r)
+        say(f"== {a.path}: layer {index} ({r['type']}) alone: {np.median(r['us_per_launch']):.1f} us a launch at position {state.position}{hub}")
+        if index in phases:
+            r["timeline"] = timeline.collect(one, step, index, phases[index], float(np.median(r["us_per_launch"])), edge=a.edge_stamps)
+            say(timeline.table(r["timeline"]))
+    return out
 
 
 def gates(model, a, out: Path, path: str, t0: float) -> None:
@@ -392,19 +517,8 @@ def gates(model, a, out: Path, path: str, t0: float) -> None:
     model.release_state(state)
 
 
-def hub_kw(a) -> dict:
-    """--hub-blocks: the fused ops' hubs as blocks with every variant a runtime branch (has: all flags but F_SIGNAL, on: none at build
-    time; NOTES 27: bit-equal, 9.889 ms against 9.907); otherwise today's hub kernels."""
-
-    if not a.hub_blocks:
-        return {}
-    from models.demos.blackhole.qwen38_flash_next.persistent.b1.fused_ops.stage3_hubs import op as hop
-
-    return {"hub_blocks": True, "has": hop.F_ALL & ~hop.F_SIGNAL, "on": 0}
-
-
-def main(argv=None):
-    from models.demos.blackhole.qwen38_flash_next.ttnn.layer import Qwen38TTNNLayerType
+def parser() -> argparse.ArgumentParser:
+    """The harness's command line.  The switches of the persistent wiring are ``serving.install.Options``' fields."""
 
     ap = argparse.ArgumentParser()
     ap.add_argument("--path", required=True, choices=("today", "hybrid"))
@@ -420,6 +534,21 @@ def main(argv=None):
                     help="hybrid: the experts' (bfp4) matmuls; HiFi3 gives HiFi4's bits for bfp4 weights, one fidelity pass fewer")
     ap.add_argument("--qsa", action="store_true", help="hybrid with --tail: every QSA layer's attention is a launch of its own (qstep.py) before the route's")
     ap.add_argument("--qsa-check", action="store_true", help="with --qsa: every launch's pieces against float64 on the device's own inputs (untraced tokens)")
+    ap.add_argument("--qsa-tight-rects", action="store_true", help="trim the QSA multicasts to the attention streamers")
+    ap.add_argument("--qsa-tail-proj", action="store_true", help="run QSA input projection tiles in the previous GDN tail with --qsa-relay --qsa-pack")
+    ap.add_argument("--qsa-pack", action="store_true", help="combine adjacent QSA rank multicasts with --qsa-relay")
+    ap.add_argument("--qsa-relay", action="store_true", help="send the preceding tail's packed input directly to the QSA hub")
+    ap.add_argument("--ple-pair", action="store_true", help="pair key/query norms and gathers with --ple-full-row")
+    ap.add_argument("--ple-hoist", action="store_true", help="reuse the PLE gate's BF16 copy and SFPU setup with --ple-gate-rows")
+    ap.add_argument("--ple-fold-stats", action="store_true",
+                    help="the fused PLE's group norms: the stats tiles' all-gather inside the stats program (the line transport of "
+                         "ttnn/fused/gr_fold, the all-gather's pages); data movement only")
+    ap.add_argument("--ple-fold-norms", action="store_true",
+                    help="with --ple-pair: the all-gather of the normalized key and query inside their normalize program (the same "
+                         "transport); data movement only")
+    ap.add_argument("--qsa-three-rects", action="store_true",
+                    help="with --qsa: the QSA hub multicasts to three rectangles in place of four, the same cores (column 6 and columns 7 "
+                         "to 10 as one, over the NoC columns without Tensix cores): its runtime arguments alone (QsaStep.three_rects)")
     ap.add_argument("--fuse", action="store_true", help="with --qsa: a QSA layer's attention and its route as one launch (b1/fused_ops/attention_route)")
     ap.add_argument("--fuse-hold", action="store_true", help="with --fuse: the route's weights stream only from the attention's output projection on")
     ap.add_argument("--fuse-gdn", action="store_true", help="with --outproj: a GDN layer's step and its route as one launch (b1/fused_ops/gdn_route)")
@@ -481,6 +610,34 @@ def main(argv=None):
     ap.add_argument("--split-links", action="store_true",
                     help="with --one-program: each hub's backward exchanges go over the other hub's fabric link, so that a fabric "
                          "router carries one direction of one hub's exchanges; data movement only (NOTES 27)")
+    ap.add_argument("--one-rect", action="store_true",
+                    help="hybrid: the route hub multicasts to one rectangle, the bounding rectangle of the grid's two runs of columns "
+                         "(the same cores), in place of one a run: half its multicast commands, its runtime arguments alone "
+                         "(OneShot.one_rect, b1/REDUCE.md 23)")
+    ap.add_argument("--state-trid", action="store_true", help="track GDN hub writes separately from pending state writes")
+    ap.add_argument("--share-conv", action="store_true", help="divide packed history reads across two GDN partners")
+    ap.add_argument("--qk-first", action="store_true", help="publish Q and K before expanding V on packed GDN heads")
+    ap.add_argument("--head-ready", action="store_true", help="hand off GDN rows before writing the DRAM mirror")
+    ap.add_argument("--release-reads", action="store_true", help="signal route weight readers after the final GDN read barrier")
+    ap.add_argument("--qsa-prefetch-out", action="store_true", help="stream QSA output weights during hub preparation")
+    ap.add_argument("--qsa-local-list", action="store_true", help="skip QSA index scoring when one key row fits and all blocks are kept")
+    ap.add_argument("--pack-gdn", action="store_true", help="send two packed GDN multicasts in the single-row union")
+    ap.add_argument("--pack-tail", action="store_true",
+                    help="pack the four projection inputs together for one multicast in the one-row tail")
+    ap.add_argument("--early-gu", action="store_true",
+                    help="one-program decode: release the first gate/up slab after the seventh routed expert")
+    ap.add_argument("--hub-tail-early", action="store_true",
+                    help="with --one-program: the route hub starts the tail's gated-residual read as soon as the new residual is packed, "
+                         "beside its copies of it and not after them (PD_TAIL_EARLY; the same arithmetic)")
+    ap.add_argument("--hub-no-keep", action="store_true",
+                    help="with --one-program: the route hub keeps no copy of a step's residual and expert ids for the host "
+                         "(PD_NO_KEEP; oneshot.hub_view then reads stale slots; nothing a step computes reads them)")
+    ap.add_argument("--qsa-out-relay", action="store_true",
+                    help="with --one-program: the QSA hub writes its packed output row straight into the route hub's attention slab "
+                         "and hands over; today's output tensor is written after the handoff (PD_QSA_OUT_RELAY; the same bytes)")
+    ap.add_argument("--edge-stamps", action="store_true",
+                    help="with --one-program, a diagnostic build: both hubs stamp their kernels' entry, last step and exit in free "
+                         "stamp words (PD_EDGE_STAMPS; --time-phases prints them)")
     ap.add_argument("--ple-gate-rows", action="store_true",
                     help="the fused PLE gate's products, their sums and the gated products on the four branch rows alone (two SFPU "
                          "iterations a face on faces 0 and 1) instead of whole tiles: the same instructions on the rows that hold "
@@ -507,9 +664,84 @@ def main(argv=None):
     ap.add_argument("--gates", action="store_true", help="the A3 greedy records instead of the captured prompt")
     ap.add_argument("--gate-prompts", default="", help="comma list of record names; default all twelve")
     ap.add_argument("--time-layers", default="", help="comma list: also time these layers alone, each as its own trace (run last: the state is spent)")
+    ap.add_argument("--chain-log", type=int, default=0, metavar="N",
+                    help="with --one-program and --time, a diagnostic build (PD_CHAIN_LOG): the route hub's BRISC adds up its residency "
+                         "and the gaps between its launches; after the timed step the traced step is replayed N more times (2 to 400) "
+                         "and each chip's sums are printed, us a step: inside the launches, in the gaps, by position in the step (chain_log.py)")
+    ap.add_argument("--time-phases", default="", metavar="LAYERS",
+                    help="with --time on --path hybrid: these layers alone as --time-layers times them, and every stamp word of each one's "
+                         "last launch (both hubs', the QSA streamers'), chip by chip, in us from the launch's start under the name of "
+                         "the phase it marks (timeline.py); 'auto': a GDN launch before a GDN layer, one before a QSA layer, a QSA launch")
     ap.add_argument("--oracle", default=osh.ORACLE)
     ap.add_argument("--out", required=True)
-    a = ap.parse_args(argv)
+    # faster tries (state_snapshot.py, variants.py): every one off by default
+    ap.add_argument("--save-state", default="", metavar="DIR",
+                    help="write the decode state into DIR (a new directory): after the context is filled (a long context), or after "
+                         "--save-at tokens of the captured prompt (default: all of them), before the next token runs")
+    ap.add_argument("--save-at", type=int, default=-1, metavar="N", help="with --save-state on the captured prompt: save after N tokens")
+    ap.add_argument("--load-state", default="", metavar="DIR",
+                    help="start from the state in DIR in place of the fill: one warm-up step, the restore, then the tokens from the "
+                         "snapshot's position on; refused when DIR's build, tokens or shapes are not this run's")
+    ap.add_argument("--state-selfcheck", type=int, default=0, metavar="K",
+                    help="the captured prompt: save the state K tokens before the end (into --save-state, default OUT/state), run "
+                         "those K tokens, restore, run them again and compare every array of the two passes bit for bit (exit 4 if not)")
+    ap.add_argument("--state-ignore", default="", metavar="WHAT",
+                    help="with --load-state: a comma list of commit (load a snapshot of another commit) and bits (load one whose build "
+                         "differs in an option that changes the state's bits)")
+    ap.add_argument("--state-no-verify", action="store_true", help="with --load-state: do not read the restored state back and compare it")
+    ap.add_argument("--reference", default="", metavar="NPZ",
+                    help="the captured prompt: compare this run's arrays (ids, layers, hidden, final, logits) bit for bit with a reference "
+                         "run's hybrid.npz, token by token from the first token this run decodes (exit 4 if they differ)")
+    ap.add_argument("--time-batches", type=int, default=0, metavar="B",
+                    help="the timed step's batches of --time launches (default 3; in a --variants session 1)")
+    ap.add_argument("--variants", default="", metavar="FILE",
+                    help="a variant session (variants.py): FILE's lines are 'name: extra flags' over this command's options; the model "
+                         "is built once, and each variant is installed, restored (--load-state), checked (--reference), timed and taken "
+                         "down in turn, one result line each")
+    ap.add_argument("--resident", default="", metavar="DIR",
+                    help="a resident test process (resident.py): the model stays loaded and serves the requests in DIR/req, each from "
+                         "its own code tree; needs --load-state and --reference")
+    ap.add_argument("--resident-idle", type=float, default=1200.0, metavar="S", help="with --resident: leave after S seconds without a request")
+    ap.add_argument("--variant-only", default="", metavar="NAMES", help="with --variants: a comma list of the variants to run")
+    ap.add_argument("--launch-timeout", type=float, default=0.0, metavar="S",
+                    help="with --variants: a device step that has not returned S seconds after the host stopped compiling for it is a "
+                         "hang: its variant and step are recorded and the process exits 3 (0: no watchdog)")
+    return ap
+
+
+def main(argv=None):
+    from models.demos.blackhole.qwen38_flash_next.persistent.serving import install
+    from models.demos.blackhole.qwen38_flash_next.ttnn.layer import Qwen38TTNNLayerType
+
+    a = parser().parse_args(argv)
+    if a.resident:
+        from models.demos.blackhole.qwen38_flash_next.persistent import resident
+
+        sys.exit(resident.main(a, list(sys.argv[1:] if argv is None else argv)))
+    if a.variants:
+        from models.demos.blackhole.qwen38_flash_next.persistent import variants
+
+        sys.exit(variants.main(a, list(sys.argv[1:] if argv is None else argv)))
+    if a.chain_log and (a.path != "hybrid" or not a.time or not 2 <= a.chain_log <= 400):
+        raise SystemExit("--chain-log N replays the timed step with the route hubs' launch log: --path hybrid, --time, and N from 2 to 400")
+    if a.time_phases and (a.path != "hybrid" or not a.time):
+        raise SystemExit("--time-phases reads the launches' stamps after the timed step: --path hybrid and --time")
+    if a.corpus_item and (a.state_selfcheck or a.reference):
+        raise SystemExit("--state-selfcheck and --reference are the captured prompt's (a long context compares qsa-compare.npz with cmp_npz.py)")
+    if a.load_state and (a.save_state or a.state_selfcheck or a.qsa_capture or a.gates):
+        raise SystemExit("--load-state runs alone: not with --save-state, --state-selfcheck, --qsa-capture or --gates")
+    if a.save_state or a.load_state:  # what can be refused is refused before the model is built and a context is filled
+        from models.demos.blackhole.qwen38_flash_next.persistent import state_snapshot
+
+        if a.save_state and Path(a.save_state).exists():
+            raise SystemExit(f"--save-state {a.save_state} exists: a snapshot is written into a new directory")
+        if a.save_state and a.corpus_item and a.context % state_snapshot.TILE_ROWS:
+            raise SystemExit(f"--save-state after a long context's fill (today's attention) needs --context a multiple of {state_snapshot.TILE_ROWS}")
+        try:
+            if a.load_state:
+                state_snapshot.Snapshot(a.load_state)
+        except state_snapshot.Refused as error:
+            raise SystemExit(str(error)) from error
     bench.require_clone_ttnn()
     root = os.path.realpath(os.environ["QWEN38_CACHE_ROOT"])
     if "flash-next-persistent" not in root:
@@ -527,198 +759,49 @@ def main(argv=None):
         t0 = time.time()
         h, builder, model = build_model(mesh, out, "resident" if a.path == "today" else "streamed", a.allocated_context or None)
         print(f"today's model built at {time.time() - t0:.0f} s ({a.path}), allocated context {model.allocated_context}", flush=True)
-        one = step = checker = fused_gdn = None
-        one_program = None  # --one-program's LayerRoute
-        lead_tail = None  # --lead-tail's LeadTail
-        today_qsa, hooks, qsa_layers = TodayQsa(), types.SimpleNamespace(collect=None), []
-        if a.path == "hybrid":
-            n_layers = len(model.layers)
-            # --tail: a launch also runs the next layer's attention GR read, except layer 0's (layer 1's PLE changes the
-            # residual in between) and the last layer's (the final mixer follows)
-            tail = set(range(1, n_layers - 1)) if a.tail else set()
-            # --proj: a launch before a GDN layer also runs that layer's fused projection (today's gather and projection go)
-            proj = {l for l in tail if model.layers[l + 1].layer_type is not Qwen38TTNNLayerType.QSA} if a.proj else set()
-            outs = {i for i, layer in enumerate(model.layers) if layer.layer_type is not Qwen38TTNNLayerType.QSA} if a.outproj else set()
-            one = osh.OneShot(mesh, list(range(n_layers)), {"fixed": a.fixed, "f_depth": a.f_depth, "w_fidelity": a.expert_fidelity}, tail=tail,
-                              proj=proj, out=outs, defer=True)
-            if proj:
-                one.make_projection_tensor(h, model.layers[min(proj) + 1].attention)
-            if a.qsa:
-                # --qsa: a QSA layer's attention is the launch of qstep.py: its hub is a second hub core that takes no L1 (it lies in
-                # the route hub's range on its own core); the RoPE rows come from a table built as production's.
-                from models.demos.blackhole.qwen38_flash_next.persistent import qstep
-                from models.demos.blackhole.qwen38_flash_next.ttnn.model import Qwen38TTNNRoPETable
+        today_qsa, hooks = TodayQsa(), types.SimpleNamespace(collect=None)
 
-                if not a.tail:
-                    raise SystemExit("--qsa needs --tail (the layer input is the block tensor the launch before wrote)")
-                qsa_layers = [i for i, layer in enumerate(model.layers) if layer.layer_type is Qwen38TTNNLayerType.QSA]
-                table = Qwen38TTNNRoPETable.build(model.mesh_device, model.mesh_contract, model.config, model.allocated_context,
-                                                  cache_dir=getattr(model, "rope_cache_dir", None))
-                step = qstep.QsaStep(mesh, one.geo, one.hub, osh.HUB_BYTES, qsa_layers, a.fixed, table.cos_table, table.sin_table, load=False,
-                                     sem_addrs=[int(ttnn.get_global_semaphore_address(s)) for s in one.sems])
-                step.table = table
-                if a.qsa_check:
-                    checker = qstep.Checker(step, mesh, (a.context + a.qsa_compare if a.corpus_item else a.tokens) + 96)
-
-                def after(q, p, state):
-                    if checker is not None:
-                        checker(q, p, state)
-                    if hooks.collect is not None:
-                        ttnn.synchronize_device(mesh)
-                        hooks.collect[(p, q)] = {"out": osh.download_sharded(step.out).reshape(-1).astype(np.float32), "blocks": step.selected()}
-
-            for index, layer in enumerate(model.layers):
-                # layer 1's PLE and the final mixer free the residual they are given: those two get a copy of the fixed tensor
-                one.install(layer, index, keep=frozenset({id(step.out)}) if step is not None and index in qsa_layers else frozenset(),
-                            clone_out=index in (0, n_layers - 1))
-                if step is not None and index in qsa_layers:
-                    step.install(layer.attention, qsa_layers.index(index), lambda: one.block, check=after, today=today_qsa)
-                if index - 1 in tail:
-                    one.install_read(layer)
-                if index - 1 in proj:
-                    one.install_project(layer.attention)
-                if index in outs:
-                    one.install_out(layer.attention)
-            if tail or outs:
-                one.keep_tensors()
-            # What stays today's in this path (embedding, PLE, the reads of layers 0 and 1, GDN, QSA, the final mixer) must
-            # still fit beside this harness's L1, which is allocated in lockstep on every core: one step with the hooks in
-            # place and the launch itself left out, on a state of its own, before the weights take ten minutes to load.
-            launch, one.launch = one.launch, lambda *args, **kwargs: one.residual
-            if step is not None:
-                step.enabled = False  # the probe runs today's QSA attention: the launch's weights are not loaded yet
-            probe = model.allocate_state()
-            prepared = model.prepare_decode_inputs(int(ids[0]), probe)
-            output = model.forward_decode(prepared.input_token_id, probe, return_logits=False, retain_hidden=False, retain_hyper_residual=False, _prepared_inputs=prepared)
-            probe = output.state
+        def probe():
+            # one step of today's eager body with the hooks in place and the launches left out, on a state of its own
+            probe_state = model.allocate_state()
+            prepared = model.prepare_decode_inputs(int(ids[0]), probe_state)
+            output = model.forward_decode(prepared.input_token_id, probe_state, return_logits=False, retain_hidden=False, retain_hyper_residual=False, _prepared_inputs=prepared)
+            probe_state = output.state
             output.release_tensors()
             prepared.release()
-            model.release_state(probe)
-            one.launch = launch
-            print(f"today's remaining programs fit beside the launch's L1 tensors, at {time.time() - t0:.0f} s", flush=True)
-            if a.skip_rout:
-                if not a.hub_blocks:
-                    raise SystemExit("--skip-rout needs --hub-blocks (today's hub kernel writes the residual at any address)")
-                one.skip_rout = not a.observe  # the observer reads every layer's residual from DRAM
-            if a.helpers:
-                # --helpers: the cores GdnRoute and the QSA step will take are named first (the same calls), so that no helper is
-                # a head core or the second hub; the strips are built with the helpers' units, so before the load
-                from models.demos.blackhole.qwen38_flash_next.persistent import gdn_route as gdn_route_module
+            model.release_state(probe_state)
 
-                if not (a.one_program and a.fuse_gdn and a.proj and a.outproj):
-                    raise SystemExit("--helpers needs --one-program, --fuse-gdn, --proj and --outproj")
-                avoid = [step.hub2] if step is not None else []
-                heads = ([c for grp in gdn_route_module.head_groups(one.geo, a.fuse_gdn_split, avoid) for c in grp] if a.fuse_gdn_split > 1
-                         else gdn_route_module.head_cores(one.geo, avoid))
-                taken = {(c.x, c.y) if hasattr(c, "x") else tuple(c) for c in [*avoid, *heads]}
-                free = [tuple(c) for c in one.geo.idle if tuple(c) not in taken]
-                if len(free) < a.helpers:
-                    raise SystemExit(f"--helpers {a.helpers}: only {len(free)} cores are idle in every launch")
-                one.set_helpers(free[: a.helpers])
-                print(f"helpers: {a.helpers} of {len(free)} idle cores take a share of the two projections' output tiles", flush=True)
-            one.load()
-            print(f"program B on {len(model.layers)} layers at {time.time() - t0:.0f} s", flush=True)
-            if step is not None:
-                step.load()
-                step.enabled = True
-                print(f"the QSA launch on {len(qsa_layers)} layers at {time.time() - t0:.0f} s: second hub {step.hub2} beside {one.geo.ctrl}, "
-                      f"{len(step.geo.rects)} multicast rectangles", flush=True)
-                if a.fuse:
-                    from models.demos.blackhole.qwen38_flash_next.persistent.attention_route import AttentionRoute
-                    from models.demos.blackhole.qwen38_flash_next.persistent.b1.fused_ops.attention_route import op as fused_op
+        def collect(q, p, state):
+            if hooks.collect is not None:
+                ttnn.synchronize_device(mesh)
+                hooks.collect[(p, q)] = {"out": osh.download_sharded(step.out).reshape(-1).astype(np.float32), "blocks": step.selected()}
 
-                    fused = AttentionRoute(one, step, hold=a.fuse_hold, hubs=hub_kw(a))
-                    fused.install()
-                    print(f"attention_route: a QSA layer's attention and route as one launch; a ring of {fused.ids.ring} tiles shared, the attention hub "
-                          f"on fabric link {fused_op.LINKS['attention']}, handoff semaphore {fused.ids.handoff}"
-                          f"{'; the route streams from the output projection on' if a.fuse_hold else ''}", flush=True)
-            if a.fuse_gdn:
-                from models.demos.blackhole.qwen38_flash_next.persistent.gdn_route import GdnRoute
-
-                if not outs:
-                    raise SystemExit("--fuse-gdn needs --outproj (the route launch reads the gated tensor the GDN step writes)")
-                if a.fuse_gdn_uniform and not a.hub_blocks:
-                    raise SystemExit("--fuse-gdn-uniform needs --hub-blocks (one route hub binary for every kind)")
-                fused_gdn = GdnRoute(one, {l: model.layers[l].attention for l in sorted(outs)}, avoid=[step.hub2] if step is not None else [],
-                                     hold=a.fuse_gdn_hold, pairs=a.fuse_gdn_pairs, split=a.fuse_gdn_split,
-                                     row_sfpu=a.fuse_gdn_row_sfpu, hubs=hub_kw(a), packed=a.fuse_gdn_packed, row_ops=a.fuse_gdn_row_ops,
-                                     packed_taps=a.fuse_gdn_packed_taps, gates_first=a.fuse_gdn_gates_first, out_hub=a.fuse_gdn_out_hub,
-                                     fast_reads=a.fuse_gdn_fast_reads, norms_paired=a.fuse_gdn_norms_paired,
-                                     norms_rne="half" if a.fuse_gdn_norms_half else "trunc" if a.fuse_gdn_norms_trunc else a.fuse_gdn_norms_rne, rec_merged=a.fuse_gdn_rec_merged, uniform=a.fuse_gdn_uniform)
-                fused_gdn.install()
-                if one.helpers and {(c.x, c.y) if hasattr(c, "x") else tuple(c) for c in fused_gdn.cores} & set(one.helpers):
-                    raise SystemExit("--helpers: a helper core is a head core (the heads were placed differently from the forecast)")
-                if a.one_program:
-                    from models.demos.blackhole.qwen38_flash_next.persistent.layer_route import LayerRoute
-
-                    if not (a.fuse and a.hub_blocks and step is not None):
-                        raise SystemExit("--one-program needs --qsa, --fuse and --hub-blocks")
-                    one_program = LayerRoute(one, step, fused_gdn, fused, split_links=a.split_links).install()
-                    if a.split_links:
-                        print("layer_route: the hubs' backward exchanges on the other hub's fabric link (a router carries one direction)", flush=True)
-                    if a.lead_tail:
-                        from models.demos.blackhole.qwen38_flash_next.persistent import lead as lead_module
-
-                        if not proj:
-                            raise SystemExit("--lead-tail needs --proj (a lead launch writes the GDN projection)")
-                        leads = lead_module.lead_layers(n_layers, tail, outs)
-                        lead_tail = lead_module.LeadTail(one, one_program.union, {l: model.layers[l] for l in leads}).load().install()
-                        print(f"lead: layers {leads} take their attention GR read and GDN projection from a launch of their own (the "
-                              f"route's tail alone, on layer_route's program)", flush=True)
-                    print(f"layer_route: every layer's launch one program; the QSA side from {len(step.layers)} QSA layers' parts", flush=True)
-                print(f"gdn_route: a GDN layer's step and route as one launch on {len(outs)} layers; head cores {fused_gdn.cores[0]} to "
-                      f"{fused_gdn.cores[-1]}, handoff semaphore {fused_gdn.ids.handoff} counted to {len(fused_gdn.cores)}"
-                      f"{'; the route streams only from the first GO of the hub on' if a.fuse_gdn_hold == 'go' else ''}"
-                      f"{'; the route streams once every head is done reading' if a.fuse_gdn_hold == 'reads' else ''}"
-                      f"{f'; each value head on {a.fuse_gdn_split} cores' if a.fuse_gdn_split > 1 else ''}"
-                      f"{f'; the SiLU on row 0, {a.fuse_gdn_row_sfpu} SFPU iterations a face' if a.fuse_gdn_row_sfpu else ''}"
-                      f"{'; the conv packed into one tile' if a.fuse_gdn_packed else ''}"
-                      f"{'; the other SFPU steps on row 0' if a.fuse_gdn_row_ops else ''}"
-                      f"{'; the taps packed at load' if a.fuse_gdn_packed_taps else ''}"
-                      f"{'; the gates before the conv' if a.fuse_gdn_gates_first else ''}"
-                      f"{'; the gated rows straight to the hub' if a.fuse_gdn_out_hub else ''}"
-                      f"{'; the conv reads issued statefully' if a.fuse_gdn_fast_reads else ''}"
-                      f"{'; the l2 norms paired' if a.fuse_gdn_norms_paired else ''}"
-                      f"{'; their roundings in DST' if a.fuse_gdn_norms_rne or a.fuse_gdn_norms_trunc or a.fuse_gdn_norms_half else ''}{' (ties away)' if a.fuse_gdn_norms_half else ' (toward zero)' if a.fuse_gdn_norms_trunc else ''}"
-                      f"{'; the recurrence merged' if a.fuse_gdn_rec_merged else ''}"
-                      f"{'; every GDN launch one program' if a.fuse_gdn_uniform else ''}"
-                      f"{f'; layers {sorted(fused_gdn.first)} each run with the next in one launch of two steps' if fused_gdn.first else ''}", flush=True)
-        if a.fuse_gdn_early:
-            from models.demos.blackhole.qwen38_flash_next.ttnn.fused import gdn_step as fused_gdn_step_module
-
-            fused_gdn_step_module.HEAD_EARLY = tuple(n for n in a.fuse_gdn_early.split(",") if n)  # read when a head program is built
-            print(f"== hybrid: the GDN head's early start: {', '.join(fused_gdn_step_module.HEAD_EARLY)}", flush=True)
-        if a.ple_gate_rows:
-            from models.demos.blackhole.qwen38_flash_next.ttnn.fused import ple as fused_ple_module
-
-            fused_ple_module.GATE_ROW_SFPU = 2  # read when the gate's program is built, at the first step
-            print("ple: the gate's products and sums on the four branch rows alone (2 SFPU iterations a face)", flush=True)
-        if a.ple_full_row:
-            from models.demos.blackhole.qwen38_flash_next.persistent import ple_row
-
-            ple_row.FullRow(model).install()
-            print("ple_row: the PLE row uploaded whole (replicated BF16 tile); the step's tilize and gather of it go", flush=True)
-        if a.ple_proj:
-            if not a.ple_full_row or getattr(one, "act_t", None) is None:
-                raise SystemExit("--ple-proj needs --ple-full-row and a route launch's activation region (--outproj)")
-            from models.demos.blackhole.qwen38_flash_next.persistent import ple_proj
-
-            ple_proj.PleProj(model, one.act_t).install()
-            print("ple_proj: the PLE's key and value projections as one launch (40 streamers and a hub a chip, DRAM width-sharded "
-                  "copies of both weights)", flush=True)
-        if a.lm_head != "today":
-            from models.demos.blackhole.qwen38_flash_next.persistent import lm_head as lm_head_op
-
-            # OneShot's activation region, when there is one: the op's own does not fit beside the route's buffers
-            lm_head_op.LmHead(model, mode=a.lm_head, blocks=a.lm_head_blocks, act_t=getattr(one, "act_t", None)).install()
-            print(f"lm_head: the LM head as one launch, mode {a.lm_head}, K blocks {a.lm_head_blocks} (40 streamers and a hub a chip; "
-                  f"decode rows only)", flush=True)
+        # The persistent launches and every option of the wiring: serving/install.py, which the chat server's persistent
+        # mode calls too.  The harness's state is allocated after it, as it always was.
+        try:
+            built = install.install(
+                model, None, options=install.Options.from_args(a, launches=a.path == "hybrid"), mesh=mesh, harness=h, probe=probe,
+                observe=a.observe, checker_rows=(a.context + a.qsa_compare if a.corpus_item else a.tokens) + 96, collect=collect,
+                today_qsa=today_qsa, log=lambda message: print(message, flush=True), started=t0)
+        except install.OptionError as error:
+            raise SystemExit(str(error)) from error
+        one, step, checker, fused_gdn, qsa_layers = built.one, built.step, built.checker, built.gdn_route, built.qsa_layers
+        one_program = built.layer_route  # --one-program's LayerRoute
+        lead_tail = built.lead_tail  # --lead-tail's LeadTail
         if a.gates:
             if checker is not None:
                 checker.active = False  # its mirrors are one context's
             gates(model, a, out, a.path, t0)
             return
         state = model.allocate_state()
+        ss = snap_ops = snap_now = None
+        if a.save_state or a.load_state or a.state_selfcheck:
+            from models.demos.blackhole.qwen38_flash_next.persistent import state_snapshot as ss
+
+            snap_ops = ss.TtnnOps(mesh)
+            snap_now = ss.made_with(options=built.options, allocated_context=int(model.allocated_context),
+                                    context=a.context if a.corpus_item else len(ids), corpus_item=a.corpus_item, path=a.path)
+        state_ignore = tuple(v for v in a.state_ignore.split(",") if v)
         if a.corpus_item:
             # Today's eager body keeps its per-token mask rows in a cache of eight shared by the twelve QSA layers and never
             # refreshes an entry on use.  Past 512 complete blocks the keep row's key stops changing, so it ages out between
@@ -731,7 +814,25 @@ def main(argv=None):
             if step is not None:
                 step.enabled = False  # the prefill's QSA attention is today's (into today's cache and block keys); the launch takes over after it
             t1 = time.time()
-            for t, token in enumerate(ids):
+            if a.load_state:
+                # in place of the fill: its first token (the first GDN launch gives layer_route its shapes, after which a lead
+                # launch is a lead launch: lead.LeadTail.ready), then the snapshot over that state
+                try:
+                    snapshot = ss.Snapshot(a.load_state)
+                    if snapshot.position != len(ids):
+                        raise ss.Refused(f"the snapshot is at position {snapshot.position}; this run's context is {len(ids)} tokens")
+                    prepared = model.prepare_decode_inputs(int(ids[0]), state)
+                    output = model.forward_decode(prepared.input_token_id, state, return_logits=False, retain_hidden=False, retain_hyper_residual=False,
+                                                  _prepared_inputs=prepared)
+                    state = output.state
+                    output.release_tensors()
+                    prepared.release()
+                    state = ss.restore(snapshot, model=model, state=state, built=built, ops=snap_ops, now=snap_now, ids=ids, ignore=state_ignore,
+                                       verify=not a.state_no_verify, log=lambda message: print(message, flush=True))
+                except ss.Refused as error:
+                    raise SystemExit(str(error)) from error
+                print(f"context {len(ids)} tokens from the snapshot at {time.time() - t0:.0f} s (no fill)", flush=True)
+            for t, token in enumerate([] if a.load_state else ids):
                 if capture is not None and t == len(ids) - a.qsa_capture_positions:
                     capture.install()
                 prepared = model.prepare_decode_inputs(int(token), state)
@@ -750,6 +851,12 @@ def main(argv=None):
                     traceback.print_exc()
                     np.savez(out / "qsa-capture-partial.npz", **{f"L{r['layer']}_p{r['position']}_{k}": np.asarray(v) for r in capture.records
                                                                  for k, v in r.items() if k not in ("layer", "position")})
+            if a.save_state:
+                try:
+                    ss.save(a.save_state, state=state, built=built, ops=snap_ops, made=snap_now, ids=ids, log=lambda message: print(message, flush=True))
+                except Exception as error:  # noqa: BLE001 - the fill took an hour: the run goes on without the snapshot
+                    print(f"== state NOT saved ({type(error).__name__}: {error}); the run goes on", flush=True)
+                    traceback.print_exc()
             rec = {"path": a.path, "tokens": len(ids), "corpus_item": a.corpus_item, "tail": bool(a.tail), "proj": bool(a.proj), "outproj": bool(a.outproj), "fixed": a.fixed,
                    "allocated_context": int(model.allocated_context), "qsa": bool(a.qsa)}
             more = [int(v) for v in item["token_ids"][a.context : a.context + a.qsa_compare]]
@@ -872,7 +979,8 @@ def main(argv=None):
 
                 ttnn.experimental.topk_large_indices, ttnn.experimental.indexer_score_dsa = topk, score
             try:
-                runs, state, untraced, first = traced_step(mesh, model, state, int((more or ids)[-1]), a.time)
+                runs, state, untraced, first = traced_step(mesh, model, state, int((more or ids)[-1]), a.time,
+                                                           **chain_log(a, built, rec, lambda message: print(message, flush=True)))
             finally:
                 ttnn.experimental.topk_large_indices, ttnn.experimental.indexer_score_dsa = real_topk, real_score
             rec["ops_alone"] = ops
@@ -894,53 +1002,89 @@ def main(argv=None):
                   f"{len(ids) + len(more)} tokens; the trace's first launch against the untraced step: top-1 {rec['top1_traced']} and {rec['top1_untraced']}, "
                   f"logits rms difference {rec['traced_minus_untraced_rms']:.2e}", flush=True)
             x = np.load(a.oracle)["layer1"][-1]  # any residual: a layer's time does not depend on its values
-            rec["layers_timed"] = []
-            if fused_gdn is not None:
-                fused_gdn.pairing = False  # a layer timed alone runs alone
-            for index in (int(v) for v in a.time_layers.split(",") if v):
-                if one is not None:
-                    one.install(model.layers[index], index)
-                r = traced_layer(mesh, h, model, state, index, x, 200, one, extra_keep={id(step.out)} if step is not None else (), token=int(ids[-1]))
-                hub = hub_line(one, r)
-                rec["layers_timed"].append(r)
-                print(f"== {a.path}: layer {index} ({r['type']}) alone: {np.median(r['us_per_launch']):.1f} us a launch at position {state.position}{hub}", flush=True)
+            rec["layers_timed"] = layers_alone(mesh, h, model, state, built, a, int(ids[-1]), lambda index: x, lambda message: print(message, flush=True))
             (out / f"{a.path}.json").write_text(json.dumps(rec, indent=1))
             return
         logits, hidden, final, layers_out, top1 = [], [], [], [], []
-        seen = []
+        say = lambda message: print(message, flush=True)  # noqa: E731
 
-        def observer(index, residual, layer_state, aux):
-            if fused_gdn is not None and fused_gdn.observe_late(index):  # its launch runs with the next layer's
-                seen.append(None)
-                return
-            if seen and seen[-1] is None:  # the pair's first layer: its residual, from the pair's launch
-                seen[-1] = h.download_sharded(fused_gdn.early).reshape(-1).numpy().astype(np.float32)
-            seen.append(h.download_sharded(residual).reshape(-1).numpy().astype(np.float32))
-
-        for t, token in enumerate(ids):
-            seen.clear()
-            # The prepared form, as forward_decode_prepared calls it, plus the layer observer.  The eager form cannot run in
-            # this clone: with the fused PLE bound, ``ple_layer_fused`` hands a step without a prepared row back to
-            # ``_apply_ple``, which calls it again (RecursionError at layer 1).
-            prepared = model.prepare_decode_inputs(int(token), state)
-            output = model.forward_decode(prepared.input_token_id, state, return_logits=True, retain_hidden=True, retain_hyper_residual=True,
-                                          layer_observer=observer if a.observe else None, _prepared_inputs=prepared)
-            state = output.state
-            prepared.release()
-            full = model.model_io.lm_head.gather_full_logits(output.logits)
-            logits.append(ttnn.to_torch(ttnn.get_device_tensors(full)[0]).float().reshape(-1).numpy())
-            ttnn.deallocate(full)
-            hidden.append(h.download_sharded(output.hidden_sharded).reshape(-1).numpy())
-            final.append(h.download_sharded(output.hyper_residual_sharded).reshape(-1).numpy())
+        def token_row(t):
+            # main's loop body (forced_row): the state moves on, the row joins the lists
+            nonlocal state
+            state, row = forced_row(model, h, state, int(ids[t]), a.observe, fused_gdn)
+            logits.append(row["logits"])
+            hidden.append(row["hidden"])
+            final.append(row["final"])
             if a.observe:
-                layers_out.append(np.stack(seen))
+                layers_out.append(row["layers"])
             top1.append(int(logits[-1].argmax()))
-            output.release_tensors()
             if t in (0, 1, len(ids) - 1) or t % 10 == 0:
                 print(f"token {t}: top-1 {top1[-1]}, {time.time() - t0:.0f} s" + (f", {one.launches} launches" if one else ""), flush=True)
-        np.savez(out / f"{a.path}.npz", ids=np.array(ids), logits=np.stack(logits).astype(np.float32), hidden=np.stack(hidden), final=np.stack(final),
-                 **({"layers": np.stack(layers_out)} if a.observe else {}))
-        rec = {"path": a.path, "tokens": len(ids), "top1": top1, "context_after_prompt": len(ids), "qsa": bool(a.qsa)}
+
+        def stacked(start):
+            return {"logits": np.stack(logits[start:]).astype(np.float32), "hidden": np.stack(hidden[start:]), "final": np.stack(final[start:]),
+                    **({"layers": np.stack(layers_out[start:])} if a.observe else {})}
+
+        def mirrors(upto):  # --qsa-check after a restore: the checker's copy of the caches, read back as the long context's
+            if checker is not None:
+                for q, l in enumerate(qsa_layers):
+                    checker.mirror(q, state.layers[l].attention, upto)
+
+        first, save_at, first_pass, mark = 0, -1, None, 0
+        try:
+            if a.save_state or a.state_selfcheck:
+                save_at = len(ids) - a.state_selfcheck if a.state_selfcheck else (len(ids) if a.save_at < 0 else a.save_at)
+                if not 0 < save_at <= len(ids) or (a.state_selfcheck and save_at == len(ids)):
+                    raise ss.Refused(f"the state is saved after 1 to {len(ids)} tokens, not {save_at}")
+            if a.load_state:
+                snapshot = ss.Snapshot(a.load_state)
+                first = snapshot.position
+                if not 0 < first <= len(ids):
+                    raise ss.Refused(f"the snapshot is at position {first}; this run has {len(ids)} tokens")
+                # the run that made the snapshot ran its first token: the first GDN launch gives layer_route its shapes, after
+                # which a lead launch is a lead launch (lead.LeadTail.ready).  The row is not kept; the restore resets the state.
+                state, _ = forced_row(model, h, state, int(ids[0]), a.observe, fused_gdn)
+                state = ss.restore(snapshot, model=model, state=state, built=built, ops=snap_ops, now=snap_now, ids=ids, ignore=state_ignore,
+                                   verify=not a.state_no_verify, log=say)
+                mirrors(first)
+            for t in range(first, len(ids)):
+                if t == save_at:
+                    directory = a.save_state or str(out / "state")
+                    ss.save(directory, state=state, built=built, ops=snap_ops, made=snap_now, ids=ids, log=say)
+                    if a.state_selfcheck:  # the first pass of the last K tokens; the loop then runs them again from the restored state
+                        mark = len(logits)
+                        for u in range(t, len(ids)):
+                            token_row(u)
+                        first_pass = stacked(mark)
+                        for kept in (logits, hidden, final, layers_out, top1):
+                            del kept[mark:]
+                        state = ss.restore(ss.Snapshot(directory), model=model, state=state, built=built, ops=snap_ops, now=snap_now, ids=ids,
+                                           log=say)
+                        mirrors(t)
+                token_row(t)
+            if save_at == len(ids):
+                ss.save(a.save_state, state=state, built=built, ops=snap_ops, made=snap_now, ids=ids, log=say)
+        except (ss.Refused if ss is not None else ()) as error:
+            raise SystemExit(str(error)) from error
+        arrays = {"ids": np.array(ids[first:]), **(stacked(0) if logits else {})}
+        if logits:
+            np.savez(out / f"{a.path}.npz", **arrays, **({"first_token": np.array(first)} if first else {}))
+        rec = {"path": a.path, "tokens": len(ids), "top1": top1, "context_after_prompt": len(ids), "qsa": bool(a.qsa),
+               **({"first_token": first, "loaded_state": a.load_state} if first else {})}
+        if first_pass is not None:
+            again = stacked(mark)
+            result = ss.compare_arrays(first_pass, again, 0, names=tuple(first_pass))
+            rec["state_selfcheck"] = {"saved_at": save_at, "tokens": a.state_selfcheck, "arrays": result}
+            ok = ok and ss.all_equal(result)
+            print(f"== state selfcheck: tokens {save_at} to {len(ids) - 1} run, the state restored from disk, and run again: "
+                  f"{ss.compare_line(result)}", flush=True)
+        if a.reference:
+            from models.demos.blackhole.qwen38_flash_next.persistent import state_snapshot as ss_compare
+
+            result = ss_compare.compare_arrays(np.load(a.reference), arrays, first)
+            rec["reference"] = {"file": a.reference, "first_token": first, "arrays": result}
+            ok = ok and ss_compare.all_equal(result)
+            print(f"== reference compare, tokens {first} to {len(ids) - 1} of {a.reference}: {ss_compare.compare_line(result)}", flush=True)
         if checker is not None:
             rec["qsa_checks"] = cs = checker.summary()
             (out / "qsa-checks.json").write_text(json.dumps({"summary": cs, "records": checker.records}, indent=1))
@@ -958,11 +1102,11 @@ def main(argv=None):
         if a.time:
             if one is not None and a.skip_rout:
                 one.skip_rout = True  # the timed step reads no layer's residual from DRAM but 0's and 47's
-            runs, state, untraced, first = traced_step(mesh, model, state, int(ids[-1]), a.time)
-            d = first - untraced
-            rec.update(us_per_step=runs, launches=a.time, timed_at_position=len(ids), top1_untraced=int(untraced.argmax()), top1_traced=int(first.argmax()),
+            runs, state, untraced, traced = traced_step(mesh, model, state, int(ids[-1]), a.time, a.time_batches or 3, **chain_log(a, built, rec, say))
+            d = traced - untraced
+            rec.update(us_per_step=runs, launches=a.time, timed_at_position=len(ids), top1_untraced=int(untraced.argmax()), top1_traced=int(traced.argmax()),
                        traced_minus_untraced_rms=float(np.sqrt((d**2).mean()) / np.sqrt((untraced**2).mean())))
-            np.savez(out / f"{a.path}-timed-step.npz", untraced=untraced, traced=first)
+            np.savez(out / f"{a.path}-timed-step.npz", untraced=untraced, traced=traced)
             print(f"== {a.path}: {np.median(runs) / 1000:.3f} ms a step ({', '.join(f'{r / 1000:.3f}' for r in runs)}) over {a.time} traced launches at position "
                   f"{len(ids)} (context {len(ids)} tokens); the trace's first launch against the untraced step: top-1 {rec['top1_traced']} and {rec['top1_untraced']}, "
                   f"logits rms difference {rec['traced_minus_untraced_rms']:.2e}", flush=True)
@@ -977,23 +1121,13 @@ def main(argv=None):
                 rec["lead_launches"], rec["lead_fallbacks"] = lead_tail.launches, lead_tail.fallbacks
                 print(f"== {a.path}: {lead_tail.launches} lead launches; {lead_tail.fallbacks} reads were today's (before the first GDN launch)",
                       flush=True)
-        if a.time and a.time_layers:
+        if a.time and (a.time_layers or a.time_phases):
             # Last: a layer's trace leaves that layer's state at an unknown point of its own.  The input is the oracle's
             # residual entering the layer at the prompt's last token.
-            oracle = np.load(a.oracle)
-            rec["layers_timed"] = []
-            if fused_gdn is not None:
-                fused_gdn.pairing = False  # a layer timed alone runs alone
-            for index in (int(v) for v in a.time_layers.split(",")):
-                x = oracle[f"layer{index - 1}"][len(ids) - 1]
-                if one is not None:
-                    one.install(model.layers[index], index)  # as between two layers: no copy of the residual
-                r = traced_layer(mesh, h, model, state, index, x, 200, one, extra_keep={id(step.out)} if step is not None else (), token=int(ids[-1]))
-                hub = hub_line(one, r)
-                rec["layers_timed"].append(r)
-                print(f"== {a.path}: layer {index} ({r['type']}) alone: {np.median(r['us_per_launch']):.1f} us a launch at position {state.position}{hub}", flush=True)
+            rec["layers_timed"] = layers_alone(mesh, h, model, state, built, a, int(ids[-1]), oracle_residual(a.oracle, len(ids)), say)
         (out / f"{a.path}.json").write_text(json.dumps(rec, indent=1))
-        print(f"== {a.path}: {len(ids)} tokens teacher-forced, saved {out / (a.path + '.npz')}", flush=True)
+        print(f"== {a.path}: {len(ids) - first} tokens teacher-forced{f' from the snapshot at position {first}' if first else ''}, "
+              f"saved {out / (a.path + '.npz')}", flush=True)
     finally:
         osh.close_mesh(mesh)
     sys.exit(0 if ok else 4)

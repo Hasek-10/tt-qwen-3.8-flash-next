@@ -78,6 +78,15 @@ def stamp_names(pairs: int) -> list[str]:
 # ------------------------------------------------------------------------------------------------ weights
 
 
+MTP_LAYER = 48  # the draft layer's index in the launches' layer tables (the backbone has 0 to 47): its tensors are the checkpoint's ``mtp.layers.0.``
+
+
+def layer_prefix(layer: int) -> str:
+    """The checkpoint prefix of layer ``layer``'s tensors: the backbone's, or the MTP layer's for ``MTP_LAYER``."""
+
+    return "mtp.layers.0." if layer == MTP_LAYER else f"model.language_model.layers.{layer}."
+
+
 class Weights:
     """One layer's checkpoint tensors (bf16), and each chip's matrices in matmul orientation (K rows x N columns)."""
 
@@ -86,7 +95,7 @@ class Weights:
 
         self.layer = layer
         index = json.load(open(f"{bench.CHECKPOINT}/model.safetensors.index.json"))["weight_map"]
-        pre = f"model.language_model.layers.{layer}."
+        pre = layer_prefix(layer)
 
         def get(name):
             with safe_open(f"{bench.CHECKPOINT}/{index[pre + name]}", framework="pt") as f:
@@ -169,10 +178,8 @@ def gu_offset(c: int, n: int, item: int) -> int:
     return c * SIZES["GU_STRIDE"] + (n // 5) * SIZES["GU_UP"] + item * 640 + (n % 5) * 128
 
 
-def fixed_banks(weights: Weights, plan, banks=None) -> tuple[np.ndarray, list, int]:
-    """-> (float32 [4 chips, 1, 32, banks x T x 32], per core of ``plan`` (offset tiles, tiles a step), T).  ``banks``: each
-    core's DRAM bank (default: the plan is the streamers', streamer j in bank j // R); a bank holds its cores' strips in the
-    plan's order."""
+def _fixed_placement(plan, banks=None) -> tuple[list, list, int]:
+    """``fixed_banks``'s placement: (each core's bank, per core (offset tiles, tiles a step), T)."""
 
     bank = [j // R for j in range(len(plan))] if banks is None else [int(b) for b in banks]
     if len(bank) != len(plan) or (banks is None and len(plan) != S) or any(not 0 <= b < BANKS for b in bank):
@@ -182,7 +189,22 @@ def fixed_banks(weights: Weights, plan, banks=None) -> tuple[np.ndarray, list, i
     for j, b in enumerate(bank):
         info.append((filled[b], totals[j]))
         filled[b] += totals[j]
-    T = max(filled)
+    return bank, info, max(filled)
+
+
+def fixed_info(plan, banks=None) -> tuple[list, int]:
+    """``fixed_banks``'s (info, T) without the weights: what a launch needs when its fixed banks come from the weight cache."""
+
+    _, info, T = _fixed_placement(plan, banks)
+    return info, T
+
+
+def fixed_banks(weights: Weights, plan, banks=None) -> tuple[np.ndarray, list, int]:
+    """-> (float32 [4 chips, 1, 32, banks x T x 32], per core of ``plan`` (offset tiles, tiles a step), T).  ``banks``: each
+    core's DRAM bank (default: the plan is the streamers', streamer j in bank j // R); a bank holds its cores' strips in the
+    plan's order."""
+
+    bank, info, T = _fixed_placement(plan, banks)
     out = np.zeros((RING, BANKS, T, 32, 32), np.float32)
     for chip in range(RING):
         mats = weights.fixed(chip)

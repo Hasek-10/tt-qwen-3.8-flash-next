@@ -116,6 +116,7 @@ from models.demos.blackhole.qwen38_flash_next.ttnn import qsa as qsa_module
 from models.demos.blackhole.qwen38_flash_next.ttnn.bf4 import (
     BF4_TILE_BYTES,
     BLACKHOLE_RING_SIZES,
+    Qwen38BF4ResidentSet,
     packed_bf4_bytes_per_device,
 )
 from models.demos.blackhole.qwen38_flash_next.ttnn.builder import (
@@ -1053,6 +1054,9 @@ class Qwen38ChatSession:
         # A chain without the snapshot primitives (an older scripted chain) resets where a restore would apply.
         self.snapshot_available = callable(getattr(chain, "capture_prompt_snapshot", None))
         self.snapshot: Qwen38PromptSnapshot | None = None
+        # The persistent decode's mode when the chain was opened in it (None otherwise): it says where a prompt-end
+        # snapshot may be restored.
+        self.persistent = getattr(chain, "persistent", None)
         # The multi-snapshot cache (the server sets it after the open; None: the reuse paths above).  Its snapshots sit
         # on the slab boundaries of the chain's prefill slab.
         self.snapshot_cache: snapshot_cache_module.Qwen38SnapshotCache | None = None
@@ -1182,6 +1186,14 @@ class Qwen38ChatSession:
         if prefill_mode == "chunked" and not self.chunk_trace_available:
             raise Qwen38ChatRequestError("prefill_mode chunked: this server did not capture the chunk trace")
         return prefill_mode
+
+    def _forced_tail(self, count: int) -> int:
+        """Of ``count`` tokens the chunk driver would prefill from the committed position, how many a persistent chain
+        leaves to the decode step (its chunked part ends on a QSA block boundary); 0 on a production chain."""
+
+        if self.persistent is None or count <= 0:
+            return 0
+        return self.persistent.forced_tail(len(self.committed), count)
 
     def chunk_prefill_rows(self, count: int) -> int:
         """Rows the chunk trace would run for ``count`` tokens from the committed position (after the alignment steps)."""
@@ -1634,7 +1646,8 @@ class Qwen38ChatSession:
         unconsumed next token is still in the row; a partial match cannot be rewound) and the images inside those
         ids are the committed ones, ``(n, "snapshot")`` when they extend the ``n`` ids of the prompt-end snapshot
         instead (its images alike), else ``(0, "reset")``.  Two images of one grid render identical ids, so the
-        spans' digests are part of the key."""
+        spans' digests are part of the key.  On a persistent chain a snapshot is restored only at a position the
+        chain's mode calls restorable (a block boundary); elsewhere the prompt resets."""
 
         common = 0
         while common < len(self.committed) and common < len(token_ids) and self.committed[common] == token_ids[common]:
@@ -1651,6 +1664,10 @@ class Qwen38ChatSession:
             and len(token_ids) > len(snapshot.ids)
             and tuple(token_ids[: len(snapshot.ids)]) == snapshot.ids
             and vision_spans_compatible(snapshot.vision, vision, len(snapshot.ids))
+            # A persistent chain keeps part of its QSA state outside the snapshot (the open block's raw index keys): a
+            # restore is right only where that part is empty.  ON THE CHIPS: argued from the launch's ring layout, not
+            # run; a request that restores at a block boundary must give the tokens of the same prompt from a reset.
+            and (self.persistent is None or self.persistent.restorable(len(snapshot.ids)))
         ):
             return len(snapshot.ids), "snapshot"
         return 0, "reset"
@@ -1960,9 +1977,11 @@ class Qwen38ChatSession:
                 chunked, saved = self._exact_prefill(token_ids, common, should_stop)
                 cache_account.update(saved)
                 suffix = suffix[-1:]
-            elif mode == "chunked" and self.chunk_prefill_rows(len(suffix) - 1) >= CHUNK_PREFILL_MIN_ROWS:
-                chunked = self._prefill_chunked(suffix[:-1], suffix[-1], should_stop, prefill_vision)
-                suffix = suffix[-1:]
+            elif mode == "chunked" and self.chunk_prefill_rows(len(suffix) - 1 - self._forced_tail(len(suffix) - 1)) >= CHUNK_PREFILL_MIN_ROWS:
+                # a persistent chain's chunked part ends on a QSA block boundary; the rest goes through the decode step
+                cut = len(suffix) - 1 - self._forced_tail(len(suffix) - 1)
+                chunked = self._prefill_chunked(suffix[:cut], suffix[cut], should_stop, prefill_vision)
+                suffix = suffix[cut:]
                 before_last = None
                 if chunked.stopped is None and not exact:
                     capture()
@@ -2148,10 +2167,9 @@ class Qwen38ChatSession:
             while len(self.committed) < len(token_ids):
                 index = len(self.committed)
                 gap = wanted[next_wanted] - index
-                if mode == "chunked" and self.chunk_prefill_rows(gap) >= CHUNK_PREFILL_MIN_ROWS:
-                    result = self._prefill_chunked(
-                        token_ids[index : wanted[next_wanted]], token_ids[wanted[next_wanted]], None
-                    )
+                if mode == "chunked" and self.chunk_prefill_rows(gap - self._forced_tail(gap)) >= CHUNK_PREFILL_MIN_ROWS:
+                    stop = wanted[next_wanted] - self._forced_tail(gap)  # a persistent chain: a QSA block boundary
+                    result = self._prefill_chunked(token_ids[index:stop], token_ids[stop], None)
                     chunks += result.timing.chunks
                     forced += result.timing.alignment_steps
                     continue
@@ -2516,6 +2534,34 @@ class Qwen38ChainMTP:
         return summary
 
 
+def require_expert_residency(builder: Any, *, persistent: bool) -> None:
+    """The built target's routed experts are where the chain needs them.  Every chain but the persistent decode's runs
+    today's MoE on the resident pairs: all 48 backbone pairs must be loaded.  The persistent decode's launches stream
+    their own quarter-expert layout, which does not fit in DRAM beside the resident pairs: its target must be built with
+    the streamed residency and must have loaded none."""
+
+    owner = builder.expert_streamer
+    residency = builder.identity.expert_residency
+    if not persistent:
+        if residency != "resident":
+            raise Qwen38ChatChainError(
+                f"the target was built with {residency} experts; this chain runs today's MoE on the resident pairs "
+                "(only the persistent decode opens on a streamed build)"
+            )
+        if owner.cache_load_success_count != resident_decode.EXPECTED_CACHE_LOADS:
+            raise Qwen38ChatChainError(
+                f"resident expert pairs loaded {owner.cache_load_success_count}, "
+                f"expected {resident_decode.EXPECTED_CACHE_LOADS}"
+            )
+        return
+    loaded = getattr(owner, "cache_load_success_count", 0)
+    if residency != "streamed" or isinstance(owner, Qwen38BF4ResidentSet) or loaded:
+        raise Qwen38ChatChainError(
+            f"the persistent decode needs a target built with the streamed expert residency and no resident pair; "
+            f"got {residency} experts, owner {type(owner).__name__}, {loaded} pairs loaded"
+        )
+
+
 @dataclass
 class Qwen38TracedChain:
     """The runner's single-trace chain kept open for serving: 8 decode traces, the persistent token row, the PLE
@@ -2569,6 +2615,9 @@ class Qwen38TracedChain:
     # The prompt-end snapshot buffers (model.allocate_generic_snapshot over the generic state and the MTP alignment
     # layer's), allocated before the warm pass; the session captures and restores through the two methods below.
     snapshot: Any = None
+    # The persistent decode's mode (persistent/serving/server_mode.py) when the chain was opened in it, else None: the
+    # target then holds no resident expert pairs (the builder's streamed residency).
+    persistent: Any = None
     closed: bool = field(default=False, repr=False)
 
     @property
@@ -2616,9 +2665,17 @@ class Qwen38TracedChain:
 
         ple_owner = self.built_target.model.layers[1].ple
         payload, next_context = ple_owner.resident_lookup.lookup_token(token_id, context)
-        host_row, _row = resident_decode.ple_host_row(self.ple_row_mapper, payload)
+        host_row, _row = self.ple_host_row(payload)
         ttnn.copy_host_to_device_tensor(host_row, self.prepared.ple.embedding_sharded)
         return next_context
+
+    def ple_host_row(self, payload: bytearray) -> tuple[Any, torch.Tensor]:
+        """One token's PLE row as the host tensor the prepared row takes, and its torch view: production's ROW_MAJOR
+        shards (``resident_decode.ple_host_row``), or the form the persistent decode's PLE upload installed."""
+
+        if self.persistent is not None:
+            return self.persistent.ple_host_row(self.mesh, self.ple_row_mapper, payload)
+        return resident_decode.ple_host_row(self.ple_row_mapper, payload)
 
     def read_token_row_nonblocking(self) -> Any:
         return ttnn.from_device(ttnn.get_device_tensors(self.token_row_io)[0], blocking=False)
@@ -2868,6 +2925,8 @@ class Qwen38TracedChain:
         chunked_prefill: bool = True,
         sampling: bool = False,
         warm_hook: Callable[[Qwen38TracedChain], None] | None = None,
+        install_hook: Callable[[Any, Any, Any], None] | None = None,
+        persistent: Any = None,
         chunk_gdn_step_anchor: bool = False,
         long_chunks: bool = False,
         mtp: int | None = None,
@@ -2894,7 +2953,15 @@ class Qwen38TracedChain:
         allocated with the row's, its programs compile in the warm pass, checked there against the host reference
         and the greedy row).  ``warm_hook`` runs after the warm pass, misses still allowed, on
         the open chain: a caller with an eager path of its own (the long-context chain's hidden windows) compiles
-        its programs there.  ``mtp`` (off by default) builds the MTP components and allocates the verify / draft
+        its programs there.  ``install_hook`` runs earlier, with ``(builder, built_target, state)``: after the target
+        build, the MTP build and the generic state's allocation, and before every other state, the persistent decode
+        inputs, the warm pass, the miss guard and every capture.  A caller that replaces methods of the built model
+        (the persistent decode, ``persistent/serving``) installs them and allocates its own buffers there, so the
+        prepared inputs are made through its methods, the warm pass compiles its programs and the eight decode traces
+        record them; ``state`` is the generic state whose device position and caches those methods read.
+        ``persistent`` (the persistent decode's mode, or None) opens the chain on a target built without the resident
+        expert pairs: the builder's residency must then be "streamed" and no pair is loaded, where every other chain
+        requires all 48 resident.  ``mtp`` (off by default) builds the MTP components and allocates the verify / draft
         states, the TAIL step inputs and the chunk extension (with ``long_chunks`` its 128-row twin too) before the
         warm pass, adds the MTP layer's row to every TAIL and its rows to the chunk bodies, warms the pass loop and
         both mode switches at every position residue, and captures the verify, commit and draft traces after the
@@ -2996,11 +3063,7 @@ class Qwen38TracedChain:
         resident_owner = builder.expert_streamer
         if len(built_target.components.layers) != 48 or built_target.components.expert_streamer is not resident_owner:
             raise Qwen38ChatChainError(f"target graph has {len(built_target.components.layers)} layers, expected 48")
-        if resident_owner.cache_load_success_count != resident_decode.EXPECTED_CACHE_LOADS:
-            raise Qwen38ChatChainError(
-                f"resident expert pairs loaded {resident_owner.cache_load_success_count}, "
-                f"expected {resident_decode.EXPECTED_CACHE_LOADS}"
-            )
+        require_expert_residency(builder, persistent=persistent is not None)
         model = built_target.model
         lm_head = model.model_io.lm_head
         mtp_components = None
@@ -3048,6 +3111,13 @@ class Qwen38TracedChain:
         # The QSA caches zeroed on the device (QWEN38_STATE_LEGACY_ZEROS=1: the uploaded host zeros, as before).
         state = model.allocate_generic_state(device_zeros=not qsa_module.legacy_state_zeros())
         marker("after-chat-generic-state")
+        if install_hook is not None:
+            # Before every other state and the prepared inputs: the hook's own buffers are sized first, and what it
+            # installs is in place when the PLE row is prepared, when the warm pass compiles and when the traces record.
+            marker("before-chat-install-hook")
+            install_hook(builder, built_target, state)
+            synchronize()
+            marker("after-chat-install-hook")
         chunk_state = None
         long_chunk_state = None
         if chunked_prefill:
@@ -3220,6 +3290,7 @@ class Qwen38TracedChain:
         chain = cls(
             construction=construction,
             built_target=built_target,
+            persistent=persistent,
             state=state,
             prepared=prepared,
             token_row_io=token_row_io,
@@ -3264,7 +3335,7 @@ class Qwen38TracedChain:
                 None if ple_context is None else torch.tensor([ple_context], dtype=torch.long),
             )
             payload, ple_context = model.layers[1].ple.resident_lookup.lookup_token(warm_token_id, ple_context)
-            host_row, row = resident_decode.ple_host_row(ple_row_mapper, payload)
+            host_row, row = chain.ple_host_row(payload)
             ttnn.copy_host_to_device_tensor(host_row, prepared.ple.embedding_sharded)
             if (
                 not torch.equal(
@@ -3331,6 +3402,10 @@ class Qwen38TracedChain:
         # and still run on every pass; the 48-layer model's correctness is the acceptance replays'.
         # QWEN38_WARM_LAYERS=full runs every pass whole.
         warm_mode = warm_layer_mode()
+        if persistent is not None:
+            # A persistent launch ends with the NEXT layer's attention GR read (and a GDN layer's projection): a skipped
+            # layer would hand the layer after it an input computed for another layer.  Every pass runs all 48 layers.
+            warm_mode = "full"
         warm_indices = model.warm_layer_indices()
 
         def warm_layers():
@@ -4028,8 +4103,10 @@ class Qwen38TracedChain:
             self.snapshot = None
         self.built_target.model.release_generic_state(self.state)
         ttnn.synchronize_device(mesh)
-        self.built_target.components.close_resident_experts()
-        ttnn.synchronize_device(mesh)
+        if self.persistent is None:
+            self.built_target.components.close_resident_experts()
+            ttnn.synchronize_device(mesh)
+        # A persistent chain's target has no resident pairs to close: the launches' own weights go with the mesh.
         self.closed = True
 
 
@@ -4052,12 +4129,23 @@ def construct_chain(
     mtp_alternates: Sequence[int] = (),
     mtp_ple_early: bool = False,
     warm_hook: Callable[[Qwen38TracedChain], None] | None = None,
+    install_hook: Callable[[Any, Any, Any], None] | None = None,
+    persistent: Any = None,
     tail_slab_rows: Sequence[int] = (),
 ) -> Qwen38TracedChain:
     """Live construction on the open mesh (missing BF4 layers converted first), then the chain prologue.
     ``warm_hook`` is the open's (after the warm pass, before any capture: the lanes server allocates its lane states
-    and compiles their programs there)."""
+    and compiles their programs there).  ``install_hook`` is the open's too (after the generic state's allocation,
+    before the warm pass and every capture: the persistent decode installs its launches there).  ``persistent`` is the
+    open's (the persistent decode's mode): ``prepared`` must then ask for the streamed expert residency, and for the
+    resident one otherwise."""
 
+    if (prepared.expert_residency == "streamed") != (persistent is not None):
+        raise Qwen38ChatChainError(
+            f"the preparation asks for {prepared.expert_residency} experts, the chain "
+            f"{'is' if persistent is not None else 'is not'} opened for the persistent decode: the persistent decode "
+            "and the streamed residency go together"
+        )
     construction = construct_live_decode_diagnostic(
         prepared,
         mesh_device=mesh,
@@ -4081,5 +4169,7 @@ def construct_chain(
         mtp_alternates=mtp_alternates,
         mtp_ple_early=mtp_ple_early,
         warm_hook=warm_hook,
+        install_hook=install_hook,
+        persistent=persistent,
         tail_slab_rows=tail_slab_rows,
     )

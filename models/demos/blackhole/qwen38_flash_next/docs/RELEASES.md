@@ -15,6 +15,11 @@ page says how they are organized, so that a reader can tell what is served, what
   two releases can be read side by side. A section that a release cannot measure says so and gives the last measured value.
 - **Topic branches** (`perf/*`, `fix/*`) hold work on its way to a line. They are not releases, and nothing depends on them.
 
+## Pending changes
+
+[Persistent scheduling and multi-row verification](releases/2026-12-23-persistent-schedule.md)
+adds a low-latency text server preset and results for experimental multi-token prediction.
+
 ## The releases
 
 | Release | Tag | Line | What it is | Benchmarks |

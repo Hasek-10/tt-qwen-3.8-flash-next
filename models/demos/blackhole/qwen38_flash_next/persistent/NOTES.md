@@ -8,6 +8,47 @@ Status lines are newest first. Each section says what is known (with file:line) 
 
 ## 0. Status
 
+- 2026-12-20 01:50Z: **THE FUSED-KERNEL SERVER'S SWEEP: DECODE 130 TO 143 TOKENS A SECOND AT EVERY CONTEXT TO 30K, 2.6 TO 2.9 TIMES
+  THE SERVED PATH WITH MTP-4; THE FIRST TOKEN 4.5 TO 11 TIMES SLOWER** (the prompt goes through the decode step at 7.5 ms a token).
+  `/data/q38-validate/evals-20261220-persistent`, 16 requests, no error; 185 W decoding, 1.40 J a token against 4.0. The test
+  server stays up on 127.0.0.1:8012 (tmux `persist-srv8012`); production is down.
+- 2026-12-20 01:15Z: **THE FUSED-KERNEL SERVER RUNS: READY ON PORT 8012, FIRST ANSWER COHERENT AT 137 TOKENS A SECOND** (A2; the
+  main checkout on branch `serve/next` = `wt/next` plus the server lane's seven commits; `serving/run_test_server.sh`). The
+  first start (00:54Z) took 10 min, most of it the launches' weights (10 s a layer); its server was a child of my start script
+  and ended with it after the first answer, so the board was reset (`reset_if_needed.py`, 42.7 s) and the server restarted in
+  its own tmux session (`persist-srv8012`, `tmp/srv8012.sh`). The TTFT and decode sweep (`persist-ttft2q`) waits for READY.
+- 2026-12-20 00:05Z: **A1 IS DONE: THE QSA LAUNCH WITH ITS POSITION ON THE DEVICE IS BIT-EQUAL AT 51 TOKENS AND AT 2,088**
+  (`persist-posq`: 1,926 of 1,926 arrays at 2K, 480 of 480 QSA launches; 7.358 ms against 7.342). On the integration lane
+  `wt/next` (`a6a631d527`, `f963963243`). Waiting on the server-side lane (`wt/srv2`); then A2, the test server on port 8012.
+  The production server is down; the chips are free.
+- 2026-12-19 23:45Z: **A1 PASSES AT 51 TOKENS: THE QSA LAUNCH WITH ITS POSITION ON THE DEVICE IS BIT-EQUAL** (`wt/pos` `e3e090239d`;
+  all five arrays, 51 of 51, 612 of 612 QSA launches consistent; 6.640 ms a step against 6.628). The first run (21:31Z) failed:
+  the position's DRAM read landed at a hub offset with the wrong 64-byte alignment; fixed by moving the slot to 448. The
+  2,048-token check is running. The server-side lane (`wt/srv2`) was stopped by a usage limit at about 21:40Z and resumed at
+  23:30Z. A note from another session at 23:27Z asked for the TTFT and tokens-a-second run; that run on the served path was
+  done at 21:06-21:30Z (the baseline below), and the owner's later instruction (21:15Z) is the fused-kernel server, so the
+  production server stays down while the chips are on this work.
+- 2026-12-19 21:35Z: **A1 IS BUILT AND ON THE CHIPS: THE QSA LAUNCH READS ITS POSITION FROM THE DEVICE** (`wt/pos` `35ce3be304`,
+  `QsaStep.position_source = "device"`; section 27). 473 tests, the union's streamer kernel and the hub blocks build on the
+  mock. `persist-posq` runs the 51 tokens and a 2,048-token context against the runtime-argument build. The server baseline is
+  in (`/data/q38-validate/evals-20261219`: the same TTFT and tokens a second as on 12-15); the production server was stopped
+  again at 21:31Z for the probe, as the owner was told it would be. A parallel off-chip lane (`wt/srv2`) is preparing the
+  server side of A2.
+- 2026-12-19 21:20Z: **NEW DIRECTION FROM THE OWNER (21:10Z and 21:15Z): GET THE FUSED-KERNEL SERVER PREPARED, AND AN MTP BUILD OF
+  IT READY.** Section 29 is the plan. The owner first asked for the server and for TTFT and tokens a second; the production
+  unit `qwen38-server-256k` was started at 21:05Z (ready in 81 s) and the first report's sweep is running against it as the
+  baseline (`/data/q38-validate/evals-20261219`). The 32,640-token benchmark was stopped at 1,024 tokens to free the chips.
+  The production server stays up until the first chip probe of the new work needs the chips. New work is built on the
+  published commit (`c73cce371f`), not on the old working branch.
+- 2026-12-19 20:55Z: **PUBLISHED: THE PERSISTENT DECODE PREVIEW** (the owner's instruction of 19:15Z and 19:40Z, which lifts the
+  earlier "push nothing" for this release). On the fork: branch `perf/persistent-decode` at `c73cce371f` (the served line
+  `quietbox2` at `64e66f3053` plus three commits), annotated tag `qb2-persistent-decode-2026-12-19`, and a GitHub pre-release
+  with the headline numbers. Nothing it adds carries the owner's name (files, authors, committers, the tagger, messages:
+  checked before the push and again through GitHub's API after). The release's tree passed its own chip check (6.627 ms,
+  bit-equal) and 492 device-free tests. How releases are organized: `docs/RELEASES.md`. **This working branch stays local**: its
+  history holds earlier versions of the notes. A later change goes onto the published branch as a new commit on top of it
+  (`wt/release`), never as a rebuild. Still running: the step at 32,640 tokens (`persist-rcq`); its row joins the report after.
+  Open with the owner: whether to rewrite the fork's older branches, which carry the owner's name as author and committer.
 - 2026-12-19 20:10Z: **THE MTP LANE'S BLOCKS PASS ON THE CHIPS, AND MULTI-ROW DECODE PROJECTS TO 1.4x-1.7x ON STRUCTURED OUTPUT**
   (`persist-mtpq`, section 27; `b1/MTP5.md` rewritten to the measured state). GdnRowsHead is bit-equal to production's rows scan
   and to one-row steps at 2, 3 and 5 rows; GdnCommit's rollback is bit-equal for every accept count tried; the rows scan takes
@@ -3922,6 +3963,105 @@ top, the rows patch included; `runs/full-rc-ctx51-20261219T203501Z`): the 51 tok
 `full-qsa51c` in all five arrays, 51 of 51, at 6.627 ms a step** (6.628, 6.627, 6.626); one program over 2,544 launches. So
 the release's tree computes what the validated lane computes.
 
+**The served path's TTFT and decode speed, measured again** (the owner's request of 20:55Z; `persist-ttftq`,
+`/data/q38-validate/evals-20261219`, `tools/evals/decode_ctx.py` as on 12-15; `qwen38-server-256k` started at 21:05:18Z and
+ready 81 s later; 34 requests, no error, `requests_served` 0 to 34, so no other client). TTFT p50 and decode tokens a second
+p50, greedy: 1k 1.56 s / 49.2; 2k 3.01 s / 47.2; 8k 6.67 s / 44.5; 16k 11.23 s / 51.9; 32k 20.57 s / 48.6; 64k 39.20 s / 46.8;
+128k 76.84 s / 47.2; 256k 151.59 s / 47.3. Sampled (T = 1.0): 2k 3.03 s / 43.8; 32k 20.59 s / 39.1. Slab-aligned prompts: 8k
+4.75 s / 46.7; 32k 18.69 s / 49.7; 128k 75.08 s / 46.2. MTP tokens a pass 2.28 to 2.77. Every figure is within a few percent of
+the 12-15 run's (`tmp/ttft_summary.py` prints the two side by side). This is the existing served path: the persistent kernel
+is not in the server. It is the baseline the fused-kernel server has to be read against: decode 44 to 52 tokens a second with
+MTP-4, and a first token in 1.5 ms a prompt token at 1k falling to 0.58 ms at 256k (chunked prefill).
+
+**A1: the QSA launch's position on the device** (`wt/pos`, `35ce3be304`, on the published commit; SERVING.md 5.1, K1 to K3).
+What the launch's runtime arguments held that changes inside a residue class: the position (the hub's first front argument),
+the count of complete blocks (the hub's tail-block word; a streamer writer's argument 5), and each streamer's key tile rows
+(a count and up to 16 rows, on all three of its RISCs). The change:
+- *The hub* (`kernels/qc_hub_dm.cpp`, so the `QsaHub` block through `gen_hubs.py`): when its tail-block word is
+  `QC_POS_DEVICE` (0xFFFFFFFF), the first front argument is the DRAM address of the device position scalar (UINT32, a
+  replicated `[1,1,1,1]` tensor: bank 0). BRISC issues that 4-byte read with the layer input's 40 reads, under the same barrier,
+  so it adds no wait; the value lands at `QH_POS` (16), where NCRISC reads it for its all-kept rule. BRISC derives the tail
+  block and sends the count of complete blocks, `(P + 1) >> 2`, to the streamers' `QC_COMPLETE` (64) with a GO-style multicast
+  before the projection's GO.
+- *A streamer* (`QsaStreamer`): bit 31 of its "tile rows here" word (`QC_ROWS_DERIVED`; the low byte is the chip's rank, and
+  for the compute RISC bits 8 up are the core's index) says the rows are derived after GO_SCORE: `r = rank + 4 (core + 40 k)`
+  while `r` is below the tile rows that hold the complete blocks (`qc_rows`; `serving/position.streamer_rows` is the CPU form
+  and equals `qstep.plan_rows`). The compute RISC does not take `qc_common.h`, so the block repeats the two constants and the
+  count's formula for it.
+- *The choice is made at run time, by argument values*, not by a define: the program, its binaries and its argument counts are
+  the same in both forms, so one loaded program can be checked against itself.
+- *The host* (`qstep.py`): `position_source = "device"` and `position_tensor`; the standalone QSA launch refuses it (its
+  streamer kernels are not the block). Under `QWEN38_QSA_POS=device` the harness keeps a scalar of its own and writes the
+  position into it before a token's first QSA launch; in the server it is production's `state.position.scalar`, which the
+  decode body advances itself.
+- What stays in the arguments depends on the position modulo 4: the tail rows, `completing`, the open block's ring slot and the
+  projection rows' places (and the GDN ring's slot addresses). Four traces a residue class, as production has.
+- The generator's rule for NCRISC's all-kept test now reads the step's own position and tail-block words (`step_args`), and
+  two new rules map the flag and the tail words to a step's block (`qa[Q_TAIL]`).
+Off-chip: 473 tests; `union_stream_mock.py` builds the streamer kernel's three RISCs; `mock_hubs.fish` builds the hubs (the
+QSA hub block 47,416 B with the handoff). `persist-posq` (the production server stopped at 21:31Z): the 51 tokens against
+`full-qsa51c`, then a 2,048-token context with 40 compared tokens against the benchmark's 2K run.
+
+**A1 on the chips** (`persist-posq`). *First run* (21:31Z, `35ce3be304`, `runs/full-pos-ctx51-20261219T213148Z`): stopped at
+the first QSA layer of position 3 by the checker (the device kept no block, so the reference had no rows). Cause: the hub read
+the 4-byte position scalar into its region at offset 16; on Blackhole a DRAM read needs its L1 destination at the source's offset
+within 64 bytes, and the scalar's page is at offset 0, so the value landed elsewhere and BRISC read a stale word. *Fix*
+(`e3e090239d`): the slot is `QH_POS` = 448, 64-byte aligned, between the stamps (256 to 363) and the histogram exchange (512).
+*Second run* (23:28Z, `runs/full-pos-ctx51-20261219T232840Z`, `QWEN38_QSA_POS=device`, the validated flags): **all five arrays
+bit-equal to `full-qsa51c`, 51 of 51; QSA launches consistent 612 of 612; 6.640 ms a step** (6.643, 6.640, 6.640; 6.628 with
+the position in the arguments: 12 µs a step, the read and the count's multicast on 12 QSA launches); layer 3 alone 194.9 µs
+(194.2). One program over 2,544 launches, so the runtime choice cost no second program. The 2,048-token check follows.
+
+**A1 at 2,088 tokens** (`runs/full-pos-ctx2048-20261219T233757Z`, `QWEN38_QSA_POS=device`, the validated flags): the 40 compared
+tokens' **1,926 arrays bit-equal** to the benchmark's 2K run with the position in the arguments (`runs/bench-20261219T200053Z/
+ctx2048`); QSA launches consistent 480 of 480; **7.358 ms a step** (7.358, 7.354, 7.362) against 7.342; layer 3 alone 260.0 µs
+(257.4). At 2,088 tokens the complete blocks fill 17 key tile rows, so the derived rows cover all four chips, several cores and
+a 128-position row boundary within the compared tokens. A1's last gate in SERVING.md, one trace replayed at several positions of
+its residue class, needs the position to advance on the device inside the step, which is the server's (A2), not the harness's:
+the harness writes its scalar from the host before each token. Both commits are on `wt/next`.
+
+**The server lane's harness refactor on the chips** (`persist-srvchkq`, `wt/srvchk` = `offchip/srv2` at `912d8c1119` with the
+device position; `runs/full-srvchk-ctx51-20261220T002144Z`): full.py now builds and installs the launches through
+`serving/install.py`. With the validated flags and `QWEN38_QSA_POS=device`: **all five arrays bit-equal to `full-qsa51c`, 51 of
+51; 612 of 612 QSA launches; 6.640 ms a step** (6.640, 6.640, 6.639), as with `wt/pos`. 580 device-free tests pass on that tree.
+
+**A2: the fused-kernel server's first start** (2026-12-20 00:54Z). The server lane (`offchip/srv2`, seven commits; 630
+device-free tests) was cherry-picked onto `wt/next` as the branch `serve/next` in the main checkout (the launcher admits only
+a checkout whose `_ttnn.so` is its own; outside the model directory `serve/next` and the old working branch differ only in the
+top-level README, so the build is the same). Its cache root `~/flash-next-persistent/serve-cache` got copies of production's
+converted 32K weights and BF4 expert cache (49 and 130 GB, 79 s; read only on production's side); the streamed build still
+converted its components on the first start (1,149 cache files). `run_test_server.sh` started production's server with
+`--persistent-decode` on 127.0.0.1:8012, 32,768 allocated, `QWEN38_FUSED=final_mixer`, no sampling. Timeline: the model and
+the launches' weights (48 layers at about 10.5 s each), then the warm pass and the eight traces (capture 1.36 s), **READY at
+01:04:42Z**. DRAM after the captures: 21.2 GB of 34.2 GB allocated. The first request (19 prompt tokens through the decode
+step, 22 generated, greedy): "The vast ocean stretches endlessly toward the horizon, its rhythmic waves whispering ancient
+secrets to the shore." TTFT 0.131 s, the prompt at 6.0 ms a token, **decode 137.3 tokens a second**. So the launches run inside
+production's split HEAD/TAIL traces, the QSA launch takes its position from the device scalar in the replays, and the
+residue-class traces replay at positions 19 to 41: the first chip-facing risks on the lane's list held. The server was a child of
+`tmp/srvq.fish` and ended with it; `tmp/srv8012.sh` now starts it in its own tmux session after `reset_if_needed.py`.
+
+**The fused-kernel server's TTFT and decode sweep** (`persist-ttft2q`, the test server restarted at 01:14Z and READY at 01:23Z;
+`tools/evals/decode_ctx.py` as for the served path, greedy only since the test build has no sampling, 3 requests a size;
+`/data/q38-validate/evals-20261220-persistent`; 16 requests, no error, `requests_served` 0 to 16):
+
+| prompt tokens | TTFT p50 (min-max) | decode tok/s p50 (min-max) | served path 12-19, `--mtp 4`: TTFT, tok/s |
+|---:|---|---|---|
+| 1,021 | 6.99 s (6.98-7.01) | 142.8 (142.5-142.8) | 1.56 s, 49.2 |
+| 2,044 | 14.16 s (14.15-14.16) | 131.7 (131.7-132.1) | 3.01 s, 47.2 |
+| 8,189 | 60.41 s (60.38-60.45) | 131.4 (131.4-131.7) | 6.67 s (4.75 aligned), 44.5 |
+| 16,381 | 122.22 s (122.22-122.31) | 131.1 (131.0-131.3) | 11.23 s, 51.9 |
+| 30,716 | 231.04 s (231.02-231.16) | 130.4 (130.2-130.7) | (32k: 20.57 s, 48.6) |
+
+- **Decode**: 130 to 143 tokens a second, flat from 2K to 30K, against 44 to 52 for the served path with MTP-4: **2.6 to 2.9
+  times**, without drafts. 1 / 131 = 7.63 ms a token through the server, against the step's 7.35 ms at 8K in the harness: the
+  server's own per-token work (the token row, the PLE row, the greedy readback) is about 0.3 ms.
+- **TTFT**: the prompt is teacher-forced through the decode step, 7.52 ms a prompt token at 30K (6.8 at 1K), so the first token
+  is 4.5 times slower at 1K and 11 times at 16K than the served path's chunked prefill (0.68 to 0.69 ms a token). The chunked
+  prefill uses production's resident expert layout, which does not fit beside the launches' quarter layout (SERVING.md 3.5):
+  that, not the decode, is now what a client would feel first.
+- **Power** (hwmon, 1 Hz): idle with the test server up 142.4 W (the served path's 142.1); decoding a 2K prompt 185.0 W mean,
+  194 W max, at 131.9 tokens a second: **1.40 J a token**, against 190.4 W and 47.2 tokens a second, 4.0 J, for the served path.
+
 <!-- 27: further results follow here -->
 ## 28. Milestone: toward the optimum (executive architectural summary, 2026-12-19)
 
@@ -4024,6 +4164,44 @@ reads of layers 0 and 1 0.22 with 0.05 of program-change gaps, the final mixer 0
 3. *By design*: the step is a serial chain because every phase's result crosses four chips before the next phase starts.
    Fewer exchanges a layer (a different split of the hidden dimension over the chips) or several rows a step (MTP: the same
    chain carries more tokens) change the floor itself; neither is a kernel change.
+
+
+## 29. The fused-kernel server and its MTP build: plan (2026-12-19)
+
+**What was asked.** A server that decodes with the persistent path, so that time to first token and tokens a second can be
+measured through an endpoint, and then a build of it that verifies draft rows (MTP).
+
+**Where it starts from.** `SERVING.md` is the integration design (written from the code, nothing run), with its skeleton and
+device-free tests in `serving/` and two patches in `serving/proposals/`. `b1/MTP5.md` is the multi-row design; its two GDN
+blocks are bit-equal on the chips. `b1/STAGE3.md` is the one-launch-a-token design, which this plan does not need.
+
+**Track A: the server on one row.** The route is `SERVING.md`'s: production's own server process and loops, with the
+persistent launches inside production's eight traces (four residue classes, HEAD and TAIL each), so that no session code
+changes. Three things stand between today's harness and that:
+
+| Step | What | Where | Gate |
+|---|---|---|---|
+| A1 | **The QSA launch reads the position from the device** (`SERVING.md` 5.1, K1 to K3): the hub reads the position scalar at the launch's start and derives the cache row, the block index, the RoPE rows and the count of complete blocks; it sends that count to the streamers, which derive their key rows in closed form (`serving/position.py`). Values that depend on the position modulo 4 stay runtime arguments | `qsa_hub`, `qsa_streamer`, `qstep.py` | bit-equal to the runtime-argument build at 51 consecutive tokens and across a 128-position row boundary; one trace replayed at several positions of its residue class |
+| A2 | **The test build of the server** (`SERVING.md` 5.2, S1 to S7): construction without the resident experts, the install hook before the warm pass, layer 0's output into the launch's residual, the mode limits (no MTP, teacher-forced prefill, no slabs, no snapshot cache), the watchdog and bounded close | `tools/` of the model, `serving/` | READY on its own port and cache root; one streamed completion; TTFT and tokens a second recorded by `tools/evals/decode_ctx.py` |
+| A3 | The gates through that build: the acceptance replay, then the corpus | | beside a same-window run of the existing server in the same mode |
+
+What the first measurement will show, before any work on prefill: decode near the step's own rate (136 to 151 a second),
+and a time to first token of about one decode step a prompt token, because the chunked prefill needs the resident expert
+layout that does not fit beside the persistent one. Prefill on the persistent path is its own piece after A2.
+
+**Track B: the MTP build.** `b1/MTP5.md` section 11 lists the pieces. In order of dependence: the GDN heads at R rows in the
+layer's launch (block done); the route at R rows (the largest piece: `RouteStreamer` and the route hub with a rows parameter);
+the QSA attention at R rows; the LM head, the embedding and the final mixer at R rows; the draft layer from existing blocks;
+the rollback after each pass (block done); the round's loop inside production's MTP chain (its verify, draft and commit
+traces). Track B needs A1 (its launches take the position from the device too) and is weeks of work, not days.
+
+**How the work is organized.** New work sits on the published commit, so that every later push is a fast-forward: the
+integration lane is `wt/next` (branch `offchip/next` from `published/persistent-decode`), and feature lanes branch from it.
+The old working branch stays local and is not built on. Off-chip lanes that do not need the hubs run in parallel; the hub and
+streamer work, which needs chip iterations, stays on the main lane.
+
+**Order.** A1 first (everything else replays through it), with A2's reading and patches in a parallel off-chip lane; then
+A2 on the chips; then B's rows in the route.
 
 
 ## 20. QSA build order (2026-12-18; decided by main: QSA attention before the GDN recurrence)

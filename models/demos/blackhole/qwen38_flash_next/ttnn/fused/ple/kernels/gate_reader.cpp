@@ -24,10 +24,10 @@ constexpr uint32_t BF16_TILE = 2048, FP32_TILE = 4096, BF16_FACE = 512, BF16_ROW
 constexpr uint32_t c_key = 0, c_query = 1, c_scaler = 3, c_scale = 5, c_val = 9;
 
 template <typename Acc>
-FORCE_INLINE void read_tiles(Noc& noc, const Acc& acc, DataflowBuffer& dfb, uint32_t tiles, uint32_t tile_bytes, uint32_t first) {
+FORCE_INLINE void read_tiles(Noc& noc, const Acc& acc, DataflowBuffer& dfb, uint32_t tiles, uint32_t tile_bytes, uint32_t first, uint32_t stride = 1) {
     dfb.reserve_back(tiles);
     for (uint32_t t = 0; t < tiles; ++t) {
-        noc.async_read(acc, dfb, tile_bytes, {.page_id = first + t, .offset_bytes = 0}, {.offset_bytes = t * tile_bytes});
+        noc.async_read(acc, dfb, tile_bytes, {.page_id = first + stride * t, .offset_bytes = 0}, {.offset_bytes = t * tile_bytes});
     }
 }
 
@@ -48,8 +48,13 @@ void kernel_main() {
     DataflowBuffer key_dfb(c_key), query_dfb(c_query), scale_dfb(c_scale), val_dfb(c_val);
     {
         FUSED_ZONE("fz_pl_gate_r_reads");
+#ifdef PLE_PAIRED
+        read_tiles(noc, key, key_dfb, Wt, BF16_TILE, 0, 2);
+        read_tiles(noc, query, query_dfb, Wt, BF16_TILE, 1, 2);
+#else
         read_tiles(noc, key, key_dfb, Wt, BF16_TILE, first_kq);
         read_tiles(noc, query, query_dfb, Wt, BF16_TILE, first_kq);
+#endif
         scale_dfb.reserve_back(1);
         noc.async_read(scale, scale_dfb, FP32_TILE, {.page_id = 0, .offset_bytes = 0}, {.offset_bytes = 0});
     }

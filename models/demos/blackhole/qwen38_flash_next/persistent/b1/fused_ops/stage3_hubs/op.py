@@ -97,10 +97,12 @@ def route_steps(hub_rt: list[int], defines: dict, steps: int, signal=()) -> list
     return out
 
 
-def route_hub(r, defines, *, has: int | None = None, on: int | None = None, signal=(), qsa=None, stride: int | None = None):
+def route_hub(r, defines, *, has: int | None = None, on: int | None = None, signal=(), qsa=None, stride: int | None = None,
+              rows: int = 1):
     """The route hub block's arguments for the launch whose route parts are ``r`` (``OneShot.pieces``), built today with the hub
     ``defines`` ([(name, value)]: ``r.hub_defines`` plus what the op adds).  ``qsa``: (sem id, noc x, noc y) of the QSA hub's
-    input semaphore, for steps in ``signal``.  -> a namespace: per rank ``dm_rt`` (before the fabric's) and ``trisc_rt``; shared
+    input semaphore, for steps in ``signal``.  ``rows``: the hub of one row of a launch at several rows (route_hub.hpp; the row's
+    arguments then take the fabric connection's place).  -> a namespace: per rank ``dm_rt`` (before the fabric's) and ``trisc_rt``; shared
     ``named``, ``positional``, ``defines``, ``config``, ``has``, ``on``, ``flags``."""
 
     d = dict(defines)
@@ -133,7 +135,7 @@ def route_hub(r, defines, *, has: int | None = None, on: int | None = None, sign
     dm_named = {"rh_has": has, "rh_on": on, "rh_go_stride": stride or (r.stride or go_stride(pre)), "rh_done_sem0": 0,
                 "rh_input_sem": int(d.get("INPUT_SEM", 0)), "rh_reads_sem": int(d.get("READS_SEM", 0)),
                 "rh_prefetch_sem": int(d.get("PREFETCH_SEM", 0)), "rh_proj_sem": int(d.get("PROJ_SEM", 0)), "rh_qsa_sem": qsa[0],
-                "rh_qsa_x": qsa[1], "rh_qsa_y": qsa[2]}
+                "rh_qsa_x": qsa[1], "rh_qsa_y": qsa[2], "rh_rows": rows}
     named = {"ncrisc": dm_named, "brisc": dm_named, "trisc": {"rh_has": has, "rh_on": on}}
     # the gamma tensor's accessor args, then the gated tensor's (gamma's again when the launch reads none)
     positional = list(r.hub_ct) if pre else list(r.hub_ct) * 2

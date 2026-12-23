@@ -21,6 +21,34 @@ inline __attribute__((noinline)) void rank_part(const uint32_t* logits, uint32_t
     const uint32_t first = part * RANK_LEN;
     const int32_t* p = reinterpret_cast<const int32_t*>(logits + first);
     const uint32_t len = rank_len(part);
+#ifdef PD_TAIL_EARLY
+    // A single inlined insertion site keeps the ten keys and their
+    // indices visible to register allocation across candidates.
+#pragma GCC unroll 10
+    for (uint32_t j = 0; j < 10; ++j) {
+        key[j] = static_cast<int32_t>(0x80000000u);
+        ids[j] = 0;
+    }
+    auto insert = [&](int32_t k, uint32_t id) __attribute__((always_inline)) {
+#pragma GCC unroll 9
+        for (int j = 9; j > 0; --j) {
+            if (key[j - 1] >= k) {
+                key[j] = k;
+                ids[j] = id;
+                return;
+            }
+            key[j] = key[j - 1];
+            ids[j] = ids[j - 1];
+        }
+        key[0] = k;
+        ids[0] = id;
+    };
+#pragma GCC unroll 1
+    for (uint32_t i = 0; i < len; ++i) {
+        const int32_t k = order_key(p[i]);
+        if (__builtin_expect(k > key[9], 0)) insert(k, first + i);
+    }
+#else
     uint32_t n = 0;
     int32_t floor_key = static_cast<int32_t>(0x80000000);
     auto insert = [&](uint32_t i, int32_t k) {
@@ -50,7 +78,11 @@ inline __attribute__((noinline)) void rank_part(const uint32_t* logits, uint32_t
         if (__builtin_expect(kc > floor_key, 0)) insert(i + 2, kc);
         if (__builtin_expect(kd > floor_key, 0)) insert(i + 3, kd);
     }
+#endif
     volatile uint32_t* out = reinterpret_cast<volatile uint32_t*>(records + part * 128);
+#ifdef PD_TAIL_EARLY
+#pragma GCC unroll 10
+#endif
     for (uint32_t j = 0; j < 10; ++j) {
         out[j] = static_cast<uint32_t>(key[j]);
         out[10 + j] = ids[j];

@@ -82,6 +82,17 @@ def attention(query: np.ndarray, kv: np.ndarray, rows: np.ndarray) -> np.ndarray
     return (e / e.sum(1, keepdims=True)) @ v
 
 
+def attention_bf16_scores(query: np.ndarray, kv: np.ndarray, rows: np.ndarray) -> np.ndarray:
+    """``attention`` in the eager layer's form: ``sparse_sdpa`` packs the raw scores q.k (before the 1/sqrt(HEAD_DIM) scale) into a BF16
+    buffer (cb_qk_im, sparse_sdpa_program_factory.cpp) and subtracts the maximum after that, so every logit is rounded to 8 significant
+    bits (a step of 2 to 4 at the draft layer's logits of 256 to 1024) before the exp."""
+
+    v, k = kv[rows, :HEAD_DIM], kv[rows, HEAD_DIM:]
+    s = to_bf16(query @ k.T)
+    e = np.exp((s - s.max(1, keepdims=True)) / math.sqrt(HEAD_DIM))
+    return (e / e.sum(1, keepdims=True)) @ v
+
+
 def compare(got: np.ndarray, want: np.ndarray) -> float:
     got, want = np.asarray(got, np.float64).reshape(-1), np.asarray(want, np.float64).reshape(-1)
     return float(np.sqrt(((got - want) ** 2).mean()) / max(np.sqrt((want**2).mean()), 1e-30))

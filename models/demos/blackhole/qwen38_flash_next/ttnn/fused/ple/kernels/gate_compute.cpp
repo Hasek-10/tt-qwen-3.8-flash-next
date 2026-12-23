@@ -70,18 +70,31 @@ void kernel_main() {
         reconfig_data_format(c_key, c_query);
         pack_reconfig_data_format(c_sum);
         tile_regs_acquire();
+#ifdef PLE_HOIST
+        // Both CBs are BF16 with identical tile geometry. Blackhole ADD and MUL use the same binary SFPU setup.
+        copy_init(c_key);
+        mul_binary_tile_init();
+#endif
         for (uint32_t t = 0; t < Wt; ++t) {
             const uint32_t d = t == 0 ? 0 : 1;  // tile 0's product is the accumulator; later ones go to the work slot
+#ifndef PLE_HOIST
             reconfig_data_format_srca(c_query, c_key);
             copy_init(c_key);
+#endif
             copy_tile(c_key, t, d);
+#ifndef PLE_HOIST
             reconfig_data_format_srca(c_key, c_query);
             copy_init(c_query);
+#endif
             copy_tile(c_query, t, d + 1);
+#ifndef PLE_HOIST
             mul_binary_tile_init();
+#endif
             mul_rows(d, d + 1, d);
             if (t > 0) {
+#ifndef PLE_HOIST
                 add_binary_tile_init();
+#endif
                 add_rows(0, 1, 0);
             }
         }

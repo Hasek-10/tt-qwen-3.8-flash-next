@@ -771,6 +771,15 @@ Each lesson has its date, the symptom, the cause, the rule for a builder, and ho
     full at 16 names while no core used more than 10. A builder should allocate ids per core set, and check every multicast
     semaphore write's rectangle for other uses of its id (`b1/registry.py` does both).
 
+56. **A DRAM read's L1 destination must sit at the source's offset within 64 bytes** (2026-12-19, Blackhole; the device
+    position's first run). A 4-byte read from the start of a DRAM page into an L1 word at offset 16 of a 64-byte line did not
+    land where the code read it, and nothing failed: the kernel used a stale word. A builder should allocate every DRAM-read
+    landing slot 64-byte aligned (or at the source's offset modulo 64) and check it, as it checks NoC write alignment.
+57. **Choose a block's mode by an argument value when the program must stay one** (2026-12-19, the device position). A define
+    would make a second program; a sentinel value in an existing runtime word (the hub's tail-block word = 0xFFFFFFFF, bit 31
+    of a streamer's rows word) keeps the binaries and the argument counts identical, so both modes run in one loaded program and
+    can be compared within it.
+
 ## 7. Off-chip tools that exist
 
 - **Mock cluster**: `TT_METAL_MOCK_CLUSTER_DESC_PATH=$PD/mock/qb2_11x10.yaml` with `bin/nodev` (no device, no network) builds and

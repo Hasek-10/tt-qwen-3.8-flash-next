@@ -1,6 +1,12 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 Tenstorrent AI ULC
 # SPDX-License-Identifier: Apache-2.0
-"""The interface the chat server would call to decode through the persistent path (SERVING.md section 2).
+"""A CPU model of a server that mixes production's decode body and the persistent launches in one process
+(SERVING.md section 4).
+
+The chat server's persistent mode (``server_mode.PersistentDecodeMode``) does not mix them and does not use this
+module: its chain runs the launches alone, through production's own session. This module is where the rules of a mixed
+process are written down and tested: taking the state over from production's prefill, handing it back, and what each
+costs.
 
 ``PersistentDecodeAdapter`` owns the order of things: prepare (install the hooks before the warm pass), begin a
 request, prefill (teacher-forced through the persistent step, or production's prefill followed by a handover), step,
@@ -9,8 +15,8 @@ backend:
 
 - ``SimulatedBackend``: a numpy model of the per-layer state production and the persistent launches write
   (state_map), so the whole request lifecycle runs on the CPU in the tests;
-- ``ChipBackend``: the calls the real server would make. Every method raises ``ChipRequired`` and its docstring names
-  the spike or production code it would call. Nothing here was run on the chips.
+- ``ChipBackend``: the calls a mixed server would make. Every method raises ``ChipRequired`` and its docstring names
+  the code it would call. Nothing here was run on the chips.
 """
 
 from __future__ import annotations
@@ -45,7 +51,7 @@ class AdapterConfig:
     expected_step_seconds: float = 0.0102  # NOTES.md section 0: 10.215 ms a step at 51 tokens
     watchdog_factor: float = 50.0
     watchdog_floor_seconds: float = 2.0
-    stall_seconds: float = 300.0  # run_qwen38_chat_server.sh:78
+    stall_seconds: float = 300.0  # run_qwen38_chat_server.sh's default --stall-seconds
 
     def __post_init__(self):
         if self.prefill not in ("persistent", "production"):
@@ -79,7 +85,7 @@ class HandoffReport:
 
 class PersistentDecodeAdapter:
     """The server-side adapter. One per chain; one request at a time (production's turnstile,
-    tools/qwen38_chat_server.py:885-888)."""
+    ``Qwen38ChatHTTPServer.await_turn`` in tools/qwen38_chat_server.py)."""
 
     def __init__(self, config: AdapterConfig, backend: Backend, *, clock: Callable[[], float] = time.monotonic):
         self.config, self.backend, self.clock = config, backend, clock
@@ -380,20 +386,20 @@ class ChipBackend:
         self.chain = chain
 
     def install(self, config: AdapterConfig) -> None:
-        """Inside ``Qwen38TracedChain.open`` after ``build_target`` and before ``allocate_generic_state`` and the warm pass
-        (tools/qwen38_chat_session.py:2993-3049; a new ``install_hook``, proposals/0001-chain-install-hook.patch):
+        """``Qwen38TracedChain.open``'s install hook, as ``server_mode.PersistentDecodeMode.install_hook`` makes it:
+        after ``build_target`` and ``allocate_generic_state``, before the prepared inputs and the warm pass.
 
-        1. ``OneShot(..., defer=True)`` first, so its L1 (the 565 KB hub region on every core, oneshot.py:203-243) is
-           taken before today's remaining programs are sized; then the probe step full.py runs with the hooks in place
-           and the launches left out (full.py:438-530), here against the generic body.
-        2. The hooks: ``OneShot.install`` on ``_route_through_gr_and_moe`` (shared by both bodies, ttnn/layer.py:882-938),
-           ``install_read`` on ``attention_gr.read``, ``install_project`` / ``install_out`` on the GDN modules,
-           ``GdnRoute.install`` on ``gdn._step`` (all called by the generic body through the same methods as the eager
-           one, ttnn/layer.py:986-1003); and a generic twin of ``QsaStep.install`` (qstep.py:387-429) that replaces the
-           instance attribute ``forward_decode_generic`` (bound at construction to the fused variant,
-           ttnn/qsa.py:3520) and takes the position from the device (SERVING.md section 5).
-        3. ``load()`` the launches' weights (the quarter-expert layout instead of today's resident experts: the target
-           must be built without them, SERVING.md 3.5).
+        1. ``install.install(model, state, body="generic", qsa_position="device")``: ``OneShot(..., defer=True)``
+           first, so its L1 (the hub region on every core) is taken before today's remaining programs are sized; the
+           hooks; the probe step with the launches left out; then ``load()`` and the fused launches.
+        2. The hooks: ``OneShot.install`` on ``_route_through_gr_and_moe`` (shared by both bodies), ``install_read`` on
+           ``attention_gr.read``, ``install_project`` / ``install_out`` on the GDN modules, ``GdnRoute.install`` on
+           ``gdn._step``, and ``install.install_generic_qsa`` on the instance attribute ``forward_decode_generic``, with
+           the position read from the device (SERVING.md section 6).
+        3. The launches' weights are the quarter-expert layout instead of today's resident experts: the target is built
+           without them (SERVING.md section 2).
+
+        A mixed server would also need production's own traces, which need the resident experts (SERVING.md section 4).
         """
 
         raise ChipRequired("install: needs the chips and a target built without today's resident experts")
@@ -402,14 +408,14 @@ class ChipBackend:
         """Stage 2 (untraced): ``model.forward_decode_generic_head`` then ``_tail`` with the hooks in place (each persistent
         launch a ``ttnn.generic_op`` with this position's runtime arguments: a program-cache hit, since generic_op hashes
         the argument count, not the values, ttnn/cpp/ttnn/operations/generic/device/generic_op_device_operation.cpp:
-        53-68). Stage 3: ``chain.execute_head(residue)`` / ``execute_tail(residue)`` (tools/qwen38_chat_session.py:
-        2604-2612) with traces captured over position-generic launches."""
+        53-68). Stage 3: ``chain.execute_head(residue)`` / ``execute_tail(residue)`` (``Qwen38TracedChain``) with traces
+        captured over position-generic launches."""
 
         raise ChipRequired("launch_step")
 
     def wait_step(self, timeout_seconds: float) -> bool:
         """``ttnn.event_synchronize`` on the event recorded after TAIL, in a thread joined with ``timeout_seconds``
-        (production's loop waits the same way, tools/qwen38_chat_session.py:1294-1306, but without a timeout)."""
+        (production's loop waits the same way in ``Qwen38ChatSession._generate``, but without a timeout)."""
 
         raise ChipRequired("wait_step")
 
@@ -420,7 +426,7 @@ class ChipBackend:
         raise ChipRequired("production_step")
 
     def device_position(self) -> int:
-        """``chain.position()`` (tools/qwen38_chat_session.py:2640-2641)."""
+        """``chain.position()`` (``Qwen38TracedChain.position``)."""
 
         raise ChipRequired("device_position")
 
@@ -463,7 +469,7 @@ class ChipBackend:
         raise ChipRequired("write_staging")
 
     def reset_state(self) -> None:
-        """``chain.reset_and_seed(token)`` (tools/qwen38_chat_session.py:2650-2665) and ``QsaStep.reset()`` for the hub
+        """``chain.reset_and_seed(token)`` (``Qwen38TracedChain.reset_and_seed``) and ``QsaStep.reset()`` for the hub
         regions (qstep.py:225-251)."""
 
         raise ChipRequired("reset_state")

@@ -1140,6 +1140,44 @@ ALWI void gated_norm([[maybe_unused]] uint32_t j0) {
     cb_pop_front(CB_RS, 1);
     cb_pop_front(CB_ON, HT);
 
+#if defined(GDN_ROW_OPS) && defined(GDN_REC_MERGED) && GDN_SPLIT == 2 && defined(GDN_NORMS_RNE) && defined(GDN_NORMS_HALF)
+    // Preserve the BF16 weighted norm boundary with the same in-DST
+    // half-step rounding used by the paired norms.
+    cb_wait_front(CB_NRM, NJ);
+    reconfig_data_format(CB_NRM, CB_W);
+    mul_bcast_rows_init(CB_NRM, CB_W);
+    tile_regs_acquire();
+    for (uint32_t k = 0; k < NJ; ++k) {
+        mul_tiles_bcast_rows(CB_NRM, CB_W, k, j0 + k, k);
+    }
+    for (uint32_t k = 0; k < NJ; ++k) {
+        gdn_rne_row(k);
+    }
+    // Two owned columns fit in DST alongside both FP32 sigmoid tiles.
+    // CB_SIG would store FP32 without rounding, so keep that result live.
+    reconfig_data_format_srca(CB_Z);
+    copy_init(CB_Z);
+    sigmoid_tile_init<false>();
+    for (uint32_t k = 0; k < NJ; ++k) {
+        copy_tile(CB_Z, j0 + k, NJ + k);
+        GDN_SIGMOID_Z(NJ + k);
+    }
+    mul_binary_tile_init();
+    for (uint32_t k = 0; k < NJ; ++k) {
+        GDN_GATE_MUL(k, NJ + k, k);
+    }
+    tile_regs_commit();
+    tile_regs_wait();
+    pack_reconfig_data_format(CB_OUTG);
+    cb_reserve_back(CB_OUTG, HT);
+    for (uint32_t k = 0; k < NJ; ++k) {
+        pack_tile<true>(k, CB_OUTG, j0 + k);
+    }
+    tile_regs_release();
+    cb_push_back(CB_OUTG, HT);
+    cb_pop_front(CB_Z, HT);
+    cb_pop_front(CB_NRM, NJ);
+#else
     cb_wait_front(CB_NRM, NJ);
     reconfig_data_format(CB_NRM, CB_W);
     mul_bcast_rows_init(CB_NRM, CB_W);
@@ -1204,6 +1242,7 @@ ALWI void gated_norm([[maybe_unused]] uint32_t j0) {
     cb_push_back(CB_OUTG, HT);
     cb_pop_front(CB_NRMW, NJ);
     cb_pop_front(CB_SIG, NJ);
+#endif
 #else
     cb_wait_front(CB_RS, 1);
     reconfig_data_format(CB_ON, CB_RS);

@@ -122,7 +122,8 @@ class Union:
     streams once every head's reads are done with "reads"); ``attention_hold``: attention_route's (the route streams from the
     attention's output projection on)."""
 
-    def __init__(self, qsa_templates: list, *, hold: str = "", attention_hold: bool = False, out_hub: bool = False, split_links: bool = False):
+    def __init__(self, qsa_templates: list, *, hold: str = "", attention_hold: bool = False, out_hub: bool = False, split_links: bool = False,
+                 qsa_defines=(), donor=None):
         if hold not in gop.HOLDS:
             raise ValueError(f"hold is one of {gop.HOLDS}, got {hold!r}")
         if not qsa_templates:
@@ -132,6 +133,11 @@ class Union:
         self.split_links = split_links  # the hubs' backward senders on the other hub's link (BACKWARD_LINKS)
         a0 = qsa_templates[0]
         self.a0 = a0
+        self.relay = []
+        self.hub_extra = []  # more defines of the two hubs alone (serving.install.hub_defines: the one-row hub switches)
+        # ``qsa_defines``: defines of the QSA side's kernels alone (the streamers and the QSA hub), the draft layer's PD_QSA_MAXSUB.  ``donor``: another Union
+        # (the backbone's) whose GDN heads and route hub this one takes, so that it can run a QSA launch as the program of its own without having seen a GDN launch
+        self.qsa_defines, self.donor = list(qsa_defines), donor
         # the QSA streamers' runtime-argument counts: the most any QSA layer gives each core and RISC
         self.qcaps = {risc: {} for risc in RISCS}
         for a in qsa_templates:
@@ -149,7 +155,7 @@ class Union:
     # ---- the GDN side: a QSA launch copies the latest GDN launch's, so that it is the same program as the launches around it
     def _see_gdn(self, g, r):
         i = self.i
-        writer = gop.out_hub_writer(g, r, 0) if getattr(g, "out_hub", False) else None
+        writer = gop.out_hub_writer(g, r, 0, packed=getattr(self, "pack_gdn", False)) if getattr(g, "out_hub", False) else None
         _, cbs, sems = gop.head_part(g, i, r.hub_noc, reads=self.hold == "reads", writer=writer)
         steps, strides = getattr(g, "steps", 1), getattr(g, "strides", {"ncrisc": 0, "brisc": 0, "trisc": 0})
         if steps != 1:
@@ -170,6 +176,7 @@ class Union:
     def _route_hub(self, r, gdn: bool):
         defines = hop.gdn_hub_defines(r, self.i, self.hold) if gdn else list(r.hub_defines)
         h = hop.route_hub(r, defines, has=HAS, on=0, stride=GO_STRIDE)
+        h.defines = [*h.defines, *self.relay, *self.hub_extra]
         if gdn:
             self.h = h
             return h
@@ -189,6 +196,9 @@ class Union:
         (``OneShot.pieces(lead=True)``: the route's tail alone), with the heads and the QSA hub idle as in a QSA launch; it takes
         the route hub's and the heads' shape from the latest GDN launch, so one must have run."""
 
+        donor = getattr(self, "donor", None)
+        if donor is not None:
+            self.heads, self.h = donor.heads, donor.h
         if lead or route_only:
             # route_only: a layer's route alone, its attention having run as today's programs (a comparison branch, or a prefix
             # the launches do not take): the hub reads the attention's output from its tensor, as a route launch of its own does
@@ -240,10 +250,10 @@ class Union:
                     qargs = _padded(qrows.get(key, []), cap, f"QSA {risc} {key}")
                     rows.append((c, [2 + cap, int(a is not None and key in self.qcaps[risc]), *qargs, *[int(v) for v in args]]))
                 rt[risc] = rows
-            stream = builder.unified_kernel(STREAMER_KERNEL, r.st, rt, streamer_named, {"brisc": r.writer_ct[2:]}, stream_config)
+            stream = builder.unified_kernel(STREAMER_KERNEL, r.st, rt, streamer_named, {"brisc": r.writer_ct[2:]}, stream_config, [*self.relay, *self.qsa_defines])
             # the GDN heads: [1, their args] on a GDN launch, [0, zeros] on a QSA one
             if gdn:
-                writer = gop.out_hub_writer(g, r, rank) if getattr(g, "out_hub", False) else g.writer
+                writer = gop.out_hub_writer(g, r, rank, packed=getattr(self, "pack_gdn", False)) if getattr(g, "out_hub", False) else g.writer
                 hrows = {"ncrisc": _by_core(g.reader), "brisc": _by_core(writer), "trisc": _by_core(g.compute)}
             head_rt = {}
             for risc in RISCS:
@@ -253,7 +263,18 @@ class Union:
                     n = heads.counts[risc][key]
                     rows.append((c, [1, *_padded(hrows[risc][key], n, f"head {risc} {key}")] if gdn else [0] * (1 + n)))
                 head_rt[risc] = rows
-            head = builder.unified_kernel(HEAD_KERNEL, heads.core_set, head_rt, heads.named, heads.positional, heads.config, heads.defines)
+            head_defs = list(heads.defines)
+            if getattr(self, "release_reads", False):
+                head_defs.append(("PD_RELEASE_READS", "1"))
+            if getattr(self, "state_trid", False):
+                head_defs.append(("PD_STATE_TRID", "1"))
+            if getattr(self, "share_conv", False):
+                head_defs.append(("PD_SHARE_CONV", "1"))
+            if getattr(self, "qk_first", False):
+                head_defs.append(("PD_QK_FIRST", "1"))
+            if getattr(self, "head_ready", False):
+                head_defs.append(("PD_HEAD_READY", "1"))
+            head = builder.unified_kernel(HEAD_KERNEL, heads.core_set, head_rt, heads.named, heads.positional, heads.config, head_defs)
 
             def qsa_hub(fwd, bwd):
                 n_dm, n_tr = self.qhub_counts
@@ -261,7 +282,7 @@ class Union:
                 tr = [1, *_padded(q.ranks[rank].trisc_rt, n_tr, "QSA hub compute")] if a is not None else [0] * (1 + n_tr)
                 core = a0.hub_core
                 qrt = {"ncrisc": [(core, dm + list(bwd))], "brisc": [(core, dm + list(fwd))], "trisc": [(core, tr)]}
-                return builder.unified_kernel(QSA_HUB_KERNEL, a0.hub, qrt, self.q.named, self.q.positional, self.q.config, self.q.defines)
+                return builder.unified_kernel(QSA_HUB_KERNEL, a0.hub, qrt, self.q.named, self.q.positional, self.q.config, [*self.q.defines, *self.relay, *self.hub_extra, *self.qsa_defines])
 
             kernels = stream + head
             seed = fp.program_descriptor(kernels + qsa_hub([], []) + hop.route_kernels(r, h, rank), cbs=cbs, semaphores=sems)

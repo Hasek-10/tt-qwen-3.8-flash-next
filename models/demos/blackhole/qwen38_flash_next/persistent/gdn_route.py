@@ -354,7 +354,8 @@ class GdnRoute:
         r = one.pieces(start, first_gated, injection if len(steps) == 1 else None, rin if len(steps) == 1 else None,
                        self.early if len(steps) > 1 else one.residual, input_sem=i.handoff, input_count=len(self.cores),
                        then=[(l, gt) for l, _, gt in steps[1:]],
-                       attn_in_l1=self.out_hub, **({"uniform": "all", "ids": self.union.i.route, "force_ring": True} if self.union else {"uniform": self.uniform}))
+                       attn_in_l1=self.out_hub, **({"uniform": "all", "ids": self.union.i.route, "force_ring": True,
+                           "early_gu": getattr(self.union, "early_gu", False)} if self.union else {"uniform": self.uniform}))
         program = self.union.program(r, g=g) if self.union else op.program(g, r, i, hold=self.hold, **self.hubs)
         route_io = []
         for l, _, gt in steps:

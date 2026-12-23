@@ -108,6 +108,9 @@ class Qwen38QSADeviceShard:
         return shaped[:, : self.dimensions.head_dim].flatten(0, 1), shaped[:, self.dimensions.head_dim :].flatten(0, 1)
 
 
+MTP_LAYER_INDEX = 48  # the persistent launches' index of the MTP layer (persistent/layer.py MTP_LAYER); the backbone's are 0 to 47
+
+
 @dataclass(frozen=True)
 class Qwen38QSAWeights:
     layer_idx: int
@@ -126,9 +129,10 @@ class Qwen38QSAWeights:
     @classmethod
     def from_checkpoint(cls, checkpoint: Qwen38Checkpoint, layer_idx: int) -> "Qwen38QSAWeights":
         config = checkpoint.config
-        if not 0 <= layer_idx < config.num_hidden_layers:
+        mtp = layer_idx == MTP_LAYER_INDEX  # the persistent launches name the draft layer 48 (persistent/layer.py MTP_LAYER)
+        if not mtp and not 0 <= layer_idx < config.num_hidden_layers:
             raise ValueError(f"QSA layer index is outside [0, {config.num_hidden_layers}): {layer_idx}")
-        if config.layer_types[layer_idx] != "full_attention":
+        if not mtp and config.layer_types[layer_idx] != "full_attention":
             raise ValueError(f"layer {layer_idx} is {config.layer_types[layer_idx]!r}, not full_attention")
         dimensions = Qwen38QSADimensions(
             hidden_size=config.hidden_size,
@@ -142,7 +146,7 @@ class Qwen38QSAWeights:
             token_budget=config.index_budget,
             compress_ratio=config.index_compress_ratio,
         )
-        prefix = f"model.language_model.layers.{layer_idx}.self_attn."
+        prefix = "mtp.layers.0.self_attn." if mtp else f"model.language_model.layers.{layer_idx}.self_attn."
         tensors = {
             field: checkpoint.tensor(prefix + checkpoint_name)
             for field, checkpoint_name in {

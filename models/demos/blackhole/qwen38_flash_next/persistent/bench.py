@@ -154,11 +154,14 @@ def sweep(name: str) -> list[Config]:
 # ------------------------------------------------------------------------------------------------ the mesh
 
 
-def open_mesh():
+def open_mesh(l1_small_size: int = 0):
+    """The persistent harness's mesh.  ``l1_small_size``: the L1_SMALL region at the top of each core's L1, below which the L1
+    tensors start (oneshot.open_mesh passes the chips' on the mock, so that the mock's L1 addresses are the chips')."""
+
     ttnn.set_fabric_config(
         ttnn.FabricConfig.FABRIC_1D, ttnn.FabricReliabilityMode.STRICT_INIT, None, ttnn.FabricTensixConfig.DISABLED
     )
-    mesh = ttnn.open_mesh_device(mesh_shape=ttnn.MeshShape(1, RING), l1_small_size=0, trace_region_size=0)
+    mesh = ttnn.open_mesh_device(mesh_shape=ttnn.MeshShape(1, RING), l1_small_size=l1_small_size, trace_region_size=0)
     return mesh
 
 
@@ -221,6 +224,37 @@ def geometry(mesh, readers: int, placement: str = "px") -> Geometry:
         x1, y1 = nm[(r[-1], grid[1] - 1)]
         rects.append((x0, y0, x1, y1, len(r) * grid[1], int(ctrl[0] in r)))
     return Geometry(grid, ctrl, nm[ctrl], cores_by_bank, streamers, idle, rects, nm, [int(i) for i in mesh.get_device_ids()], primaries)
+
+
+GAP_COLUMNS = (8, 9)  # Blackhole's NoC-0 columns between the two runs of Tensix columns: none of their cores is a Tensix core
+
+
+def one_rect(rects) -> tuple:
+    """One multicast rectangle over the cores of ``rects`` (``Geometry.rects``: NoC-0 corners, cores, loopback flag): their
+    bounding rectangle, with their cores and the loopback flag set.  Every rectangle spans the same NoC rows and the columns
+    between them are Blackhole's columns without Tensix cores (GAP_COLUMNS), so the bounding rectangle's Tensix cores are
+    theirs.  The NoC delivers a multicast to those alone and counts their acknowledgements, as when tt-metal's dispatcher
+    multicasts its GO to the whole worker grid in one rectangle.  The route hubs take it with ``OneShot.one_rect`` at one row
+    and with gdn_rows/op.py's ``one_rect`` at R rows (b1/REDUCE.md 22 and 23)."""
+
+    rects = list(rects)
+    if not rects:
+        raise ValueError("no multicast rectangles")
+    rows = {(r[1], r[3]) for r in rects}
+    if len(rows) != 1:
+        raise RuntimeError(f"the rectangles span different NoC rows: {sorted(rows)}")
+    (y0, y1), = rows
+    cols = [x for r in rects for x in range(r[0], r[2] + 1)]
+    if len(set(cols)) != len(cols):
+        raise RuntimeError("the rectangles share columns")
+    x0, x1 = min(cols), max(cols)
+    gap = sorted(set(range(x0, x1 + 1)) - set(cols))
+    if not set(gap) <= set(GAP_COLUMNS):
+        raise RuntimeError(f"NoC columns {gap} lie between the rectangles; only {list(GAP_COLUMNS)} are known to hold no Tensix core")
+    dests = sum(r[4] for r in rects)
+    if dests != len(cols) * (y1 - y0 + 1):
+        raise RuntimeError(f"the rectangles hold {dests} cores, not their columns times their rows")
+    return (x0, y0, x1, y1, dests, 1)
 
 
 def crs(cores) -> ttnn.CoreRangeSet:

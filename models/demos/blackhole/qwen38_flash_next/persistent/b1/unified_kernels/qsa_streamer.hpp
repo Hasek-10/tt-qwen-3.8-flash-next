@@ -39,6 +39,22 @@ struct QsaStreamer {
     static constexpr uint32_t GO_PROJ = 1, GO_SCORE = 2, GO_EMIT = GB + ROUNDS + 1, GO_ATTN = GB + ROUNDS + 2, GO_OUT = GB + ROUNDS + 3;
     // the streamers' region (qc_common.h; repeated here for the compute RISCs, which do not include it)
     static constexpr uint32_t R_GO = 0, R_FLAG = 384, R_QI = 512, R_Q = 1536, R_ONES = 6144, R_MASK = 8192, R_ACT = 20480;
+    // The position on the device, as kernels/qc_common.h has it for the data-movement RISCs (the compute kernel does not take
+    // that header): the count of complete blocks at R_COMPLETE (QC_COMPLETE), a rows word with R_ROWS_DERIVED (QC_ROWS_DERIVED)
+    // set, its low byte the chip's rank and bits 8.. this core's index; the rows are rank + 4 (core + 40 k) below the tile rows
+    // that hold the complete blocks (qc_rows).
+    static constexpr uint32_t R_COMPLETE = 64, R_ROWS_DERIVED = 0x80000000u;
+#ifdef PD_QSA_MAXSUB
+    // PD_QSA_MAXSUB (qc_common.h): the shift flag's word and the first of the six -M tiles in the query region
+    static constexpr uint32_t R_SHIFT_FLAG = 1536 + 55 * 64, R_SHIFT_TILE = 49, R_MPROG = 272;
+#endif
+    static FORCE_INLINE uint32_t rows_to_score(uint32_t rows_word, uint32_t complete) {
+        if (!(rows_word & R_ROWS_DERIVED)) {
+            return rows_word;
+        }
+        const uint32_t tile_rows = (complete + 31) >> 5, first = (rows_word & 0xFF) + 4 * ((rows_word >> 8) & 0xFF), stride = 4 * 40;
+        return tile_rows > first ? (tile_rows - first + stride - 1) / stride : 0;
+    }
 
     template <uint32_t k_cb_, uint32_t in_cb_, uint32_t f_cb_, uint32_t f_ring_>
     struct ReaderCTArgs {
@@ -85,9 +101,14 @@ struct QsaStreamer {
                 cache8[b] = get_noc_addr_from_bank_id<true>(b, a[2]);
             }
             const uint64_t zeros = get_noc_addr_from_bank_id<true>(bank, a[5]);
-            const uint32_t rows = a[6];
+            const uint32_t rows_word = a[6];
             volatile tt_l1_ptr uint16_t* mask = reinterpret_cast<volatile tt_l1_ptr uint16_t*>(base + QC_MASK);
             pd_store(base + QC_FLAG, 0);  // the other RISCs read it only after GO says the table is out, long after this
+#ifdef PD_QSA_MAXSUB
+            pd_store(base + QC_SHIFT_FLAG, 0);  // the hub sets it after the maxima are in, long after GO_ATTN
+            pd_store(base + QC_MPROG, 0);       // the compute's and the writer's progress through the maximum pass (the host reads them after a hang)
+            pd_store(base + QC_MPROG + 4, 0);
+#endif
             // The weight strip: this core's projection units' tiles, then its output-projection units'.  Ten tiles a read, four
             // reads in flight; chunk i lands at ring chunk (first + i) modulo the ring.
             const uint64_t strip = get_noc_addr_from_bank_id<true>(bank, a[23]);
@@ -109,10 +130,22 @@ struct QsaStreamer {
             };
             const uint32_t all = a[24] / FCH;
             stream(a[25] / FCH);              // the projections' tiles
+#ifdef PD_QSA_PREFETCH_OUT
+            // With projection in the preceding tail the strip contains only output weights.
+            // The later stream(all) resumes at landed == all, preserving the CB cursor.
+            stream(all);
+#endif
             pd_wait_ge(base + QC_GO, GO_SCORE);  // the block keys are read after this token's append
+            invalidate_l1_cache();
+            const QcRows kr = qc_rows(rows_word, j, pd_load(base + QC_COMPLETE));  // the hub sent the count before GO_PROJ
+            const uint32_t rows =
+#ifdef PD_QSA_LOCAL_LIST
+                pd_load(base + QC_GO) >= GO_ATTN ? 0 :
+#endif
+                kr.count;
             for (uint32_t r = 0; r < rows; ++r) {
                 cb_reserve_back(CT::k_cb, 4);
-                const uint32_t tr = a[7 + r], kto = get_write_ptr(CT::k_cb);
+                const uint32_t tr = kr.derived ? kr.first + r * QC_ROW_RING * 40 : a[7 + r], kto = get_write_ptr(CT::k_cb);
                 for (uint32_t t = 0; t < 4; ++t) {
                     noc_async_read(keys8[((tr & 1) << 2) + t] + (static_cast<uint64_t>(tr >> 1) << 11), kto + t * 2048, 2048);
                 }
@@ -127,6 +160,15 @@ struct QsaStreamer {
             uint32_t n = 0;
             {
                 uint32_t turn = 0;
+#ifdef PD_QSA_LOCAL_LIST
+                // IDs 0..N-1 are assigned in order, one per core for N <= 32.
+                static_assert(QH_CORES > 32 && MAX_BLOCKS >= 1);
+                const uint32_t local_count = pd_load(base + QC_PARAM + 8);
+                if (local_count) {
+                    turn = local_count - 1;
+                    if (j < turn) mine[n++] = j | (4u << 16);
+                } else
+#endif
                 for (uint32_t c = 0; c < 4; ++c) {
                     const tt_l1_ptr uint16_t* list = reinterpret_cast<const tt_l1_ptr uint16_t*>(base + QC_LISTS + c * 1088);
                     const uint32_t count = list[0];
@@ -184,15 +226,18 @@ struct QsaStreamer {
             constexpr uint32_t OUT_CB = CT::out_cb;
             const uint32_t base = a[0];
             const uint32_t hx = a[1], hy = a[2], hub = a[3];
-            const uint32_t j = a[4], complete = a[5], rows = a[6];
+            const uint32_t j = a[4];
+            uint32_t complete = a[5], rows = a[6];
             const uint64_t done0 = get_noc_addr(hx, hy, get_semaphore(CT::done_sem0)), done1 = get_noc_addr(hx, hy, get_semaphore(CT::done_sem1));
             volatile tt_l1_ptr uint32_t* stamp = reinterpret_cast<volatile tt_l1_ptr uint32_t*>(base + QC_STAMP);
             volatile tt_l1_ptr uint16_t* scores = reinterpret_cast<volatile tt_l1_ptr uint16_t*>(base + QC_SCORES);
             volatile tt_l1_ptr uint16_t* hist = reinterpret_cast<volatile tt_l1_ptr uint16_t*>(base + QC_HIST);
-            const uint32_t n = 32 * rows;
             // ---- the projection's rows, to their slots in the hub
             {
                 const uint32_t rows_p = a[26];
+#ifdef PD_FRONT
+                pd_wait_ge(base + QC_GO, GO_PROJ);
+#endif
                 for (uint32_t i = 0; i < rows_p; ++i) {
                     cb_wait_front(OUT_CB, 1);
                     noc_async_write(get_read_ptr(OUT_CB), get_noc_addr(hx, hy, hub + a[27 + 2 * i]), 128);
@@ -204,72 +249,89 @@ struct QsaStreamer {
                 }
                 noc_semaphore_inc(done0, 1);
             }
-
-            // ---- the scores: fp32 rows from the compute kernel, rounded to bf16; a block that is not complete scores -100
-            for (uint32_t r = 0; r < rows; ++r) {
-                const uint32_t first = 32 * a[7 + r];
-                cb_wait_front(OUT_CB, 1);
+#ifdef PD_QSA_LOCAL_LIST
+            // The normal SCORE phase cannot advance until every writer reports done0.
+            // On a direct ATTN signal no score or emit acknowledgment is expected.
+            pd_wait_ge(base + QC_GO, GO_SCORE);
+            if (pd_load(base + QC_GO) < GO_ATTN)
+#endif
+            {
+                // the rows this core scores: the launch's, or derived from the count the hub sent before GO_PROJ (the projection's
+                // rows above came after that GO)
                 invalidate_l1_cache();
-                const volatile tt_l1_ptr uint32_t* row = reinterpret_cast<const volatile tt_l1_ptr uint32_t*>(get_read_ptr(OUT_CB));
-                for (uint32_t i = 0; i < 32; ++i) {
-                    scores[32 * r + i] = first + i < complete ? static_cast<uint16_t>((row[i] + 0x8000u) >> 16) : 0xC2C8;
+                const QcRows kr = qc_rows(rows, j, pd_load(base + QC_COMPLETE));
+                if (kr.derived) {
+                    complete = pd_load(base + QC_COMPLETE);
                 }
-                cb_pop_front(OUT_CB, 1);
-            }
-            stamp[0] = static_cast<uint32_t>(pd_clock());
-            noc_semaphore_inc(done0, 1);
+                rows = kr.count;
+                auto tile_row = [&](uint32_t r) { return kr.derived ? kr.first + r * QC_ROW_RING * 40 : a[7 + r]; };
+                const uint32_t n = 32 * rows;
 
-            // ---- the selection's rounds
-            invalidate_l1_cache();
-            const tt_l1_ptr uint16_t* keys = reinterpret_cast<const tt_l1_ptr uint16_t*>(base + QC_SCORES);
-            for (uint32_t r = 0; r < ROUNDS; ++r) {
-                pd_wait_ge(base + QC_GO, GB + r + 1);
-                if (pd_load(base + QC_GO) >= GO_EMIT) {
-                    break;  // every block is kept (qc_all_kept): the hub skipped the rounds.  Never otherwise: GO passes this round
-                            // only once this core has counted it
+                // ---- the scores: fp32 rows from the compute kernel, rounded to bf16; a block that is not complete scores -100
+                for (uint32_t r = 0; r < rows; ++r) {
+                    const uint32_t first = 32 * tile_row(r);
+                    cb_wait_front(OUT_CB, 1);
+                    invalidate_l1_cache();
+                    const volatile tt_l1_ptr uint32_t* row = reinterpret_cast<const volatile tt_l1_ptr uint32_t*>(get_read_ptr(OUT_CB));
+                    for (uint32_t i = 0; i < 32; ++i) {
+                        scores[32 * r + i] = first + i < complete ? static_cast<uint16_t>((row[i] + 0x8000u) >> 16) : 0xC2C8;
+                    }
+                    cb_pop_front(OUT_CB, 1);
                 }
-                const uint32_t prefix = pd_load(base + QC_PARAM);
-                const uint32_t shift = 12 - 4 * r;
-                uint32_t h[16] = {0};
-                for (uint32_t i = 0; i < n; ++i) {
-                    const uint32_t k = qc_key(keys[i]);
-                    if ((k >> (shift + 4)) == prefix) {
-                        ++h[(k >> shift) & 15];
+                stamp[0] = static_cast<uint32_t>(pd_clock());
+                noc_semaphore_inc(done0, 1);
+
+                // ---- the selection's rounds
+                invalidate_l1_cache();
+                const tt_l1_ptr uint16_t* keys = reinterpret_cast<const tt_l1_ptr uint16_t*>(base + QC_SCORES);
+                for (uint32_t r = 0; r < ROUNDS; ++r) {
+                    pd_wait_ge(base + QC_GO, GB + r + 1);
+                    if (pd_load(base + QC_GO) >= GO_EMIT) {
+                        break;  // every block is kept (qc_all_kept): the hub skipped the rounds.  Never otherwise: GO passes this round
+                                // only once this core has counted it
+                    }
+                    const uint32_t prefix = pd_load(base + QC_PARAM);
+                    const uint32_t shift = 12 - 4 * r;
+                    uint32_t h[16] = {0};
+                    for (uint32_t i = 0; i < n; ++i) {
+                        const uint32_t k = qc_key(keys[i]);
+                        if ((k >> (shift + 4)) == prefix) {
+                            ++h[(k >> shift) & 15];
+                        }
+                    }
+                    for (uint32_t b = 0; b < 16; ++b) {
+                        hist[b] = static_cast<uint16_t>(h[b]);
+                    }
+                    noc_async_write(base + QC_HIST, get_noc_addr(hx, hy, hub + QH_HIST + (r * QH_CORES + j) * 64), 32);
+                    noc_async_writes_flushed();
+                    noc_semaphore_inc(done0, 1);
+                }
+
+                // ---- the emit: the blocks this core keeps, to its slot in the hub
+                pd_wait_ge(base + QC_GO, GO_EMIT);
+                const uint32_t tau = pd_load(base + QC_PARAM);
+                uint32_t quota = *reinterpret_cast<volatile tt_l1_ptr uint16_t*>(base + QC_PARAM + 16 + 2 * j);
+                volatile tt_l1_ptr uint16_t* ids = reinterpret_cast<volatile tt_l1_ptr uint16_t*>(base + QC_IDS);
+                uint32_t c = 0;
+                for (uint32_t r = 0; r < rows; ++r) {
+                    const uint32_t first = 32 * tile_row(r);
+                    for (uint32_t i = 0; i < 32; ++i) {
+                        const uint32_t k = qc_key(keys[32 * r + i]);
+                        if (first + i >= complete) {  // a block that is not complete is never kept (fewer than K complete blocks: all of them are)
+                        } else if (k > tau) {
+                            ids[1 + c++] = static_cast<uint16_t>(first + i);
+                        } else if (k == tau && quota) {
+                            ids[1 + c++] = static_cast<uint16_t>(first + i);
+                            --quota;
+                        }
                     }
                 }
-                for (uint32_t b = 0; b < 16; ++b) {
-                    hist[b] = static_cast<uint16_t>(h[b]);
-                }
-                noc_async_write(base + QC_HIST, get_noc_addr(hx, hy, hub + QH_HIST + (r * QH_CORES + j) * 64), 32);
+                ids[0] = static_cast<uint16_t>(c);
+                noc_async_write(base + QC_IDS, get_noc_addr(hx, hy, hub + QH_IDS + j * QH_XI_STRIDE), (2 * (c + 1) + 63) & ~63u);
                 noc_async_writes_flushed();
+                stamp[1] = static_cast<uint32_t>(pd_clock());
                 noc_semaphore_inc(done0, 1);
             }
-
-            // ---- the emit: the blocks this core keeps, to its slot in the hub
-            pd_wait_ge(base + QC_GO, GO_EMIT);
-            const uint32_t tau = pd_load(base + QC_PARAM);
-            uint32_t quota = *reinterpret_cast<volatile tt_l1_ptr uint16_t*>(base + QC_PARAM + 16 + 2 * j);
-            volatile tt_l1_ptr uint16_t* ids = reinterpret_cast<volatile tt_l1_ptr uint16_t*>(base + QC_IDS);
-            uint32_t c = 0;
-            for (uint32_t r = 0; r < rows; ++r) {
-                const uint32_t first = 32 * a[7 + r];
-                for (uint32_t i = 0; i < 32; ++i) {
-                    const uint32_t k = qc_key(keys[32 * r + i]);
-                    if (first + i >= complete) {  // a block that is not complete is never kept (fewer than K complete blocks: all of them are)
-                    } else if (k > tau) {
-                        ids[1 + c++] = static_cast<uint16_t>(first + i);
-                    } else if (k == tau && quota) {
-                        ids[1 + c++] = static_cast<uint16_t>(first + i);
-                        --quota;
-                    }
-                }
-            }
-            ids[0] = static_cast<uint16_t>(c);
-            noc_async_write(base + QC_IDS, get_noc_addr(hx, hy, hub + QH_IDS + j * QH_XI_STRIDE), (2 * (c + 1) + 63) & ~63u);
-            noc_async_writes_flushed();
-            stamp[1] = static_cast<uint32_t>(pd_clock());
-            noc_semaphore_inc(done0, 1);
-
             // ---- the attention: this core's partial sums to its slot in the hub (qa_hub_compute.cpp's layout); zeros without blocks
             pd_wait_ge(base + QC_GO, GO_ATTN);
             uint32_t flag = 0;
@@ -277,6 +339,37 @@ struct QsaStreamer {
             }
             const uint32_t groups = flag & 0xFF;
             const uint32_t slot = hub + QH_PART + j * 8192;
+#ifdef PD_QSA_MAXSUB
+            {
+                // the raw scores (the compute kernel's first pass: six heads a group, the mask in) give this core's maximum a head; a core without blocks
+                // reports the sentinel.  The hub counts on DONE 0 and answers with -M for the second pass.
+                volatile tt_l1_ptr float* top = reinterpret_cast<volatile tt_l1_ptr float*>(base + QC_MAXOUT);
+                pd_store(base + QC_MPROG + 4, 1 | (groups << 8));  // the flag seen, the groups it gave
+                for (uint32_t h = 0; h < 8; ++h) {
+                    top[h] = -3.0e38f;
+                }
+                for (uint32_t g = 0; g < groups; ++g) {
+                    for (uint32_t h = 0; h < 6; ++h) {
+                        cb_wait_front(OUT_CB, 1);
+                        invalidate_l1_cache();
+                        const volatile tt_l1_ptr float* row = reinterpret_cast<const volatile tt_l1_ptr float*>(get_read_ptr(OUT_CB));
+                        float m = top[h];
+                        for (uint32_t i = 0; i < 32; ++i) {
+                            if (row[i] > m) {
+                                m = row[i];
+                            }
+                        }
+                        top[h] = m;
+                        cb_pop_front(OUT_CB, 1);
+                    }
+                }
+                pd_store(base + QC_MPROG + 4, 2 | (groups << 8));  // the raw scores read
+                noc_async_write(base + QC_MAXOUT, get_noc_addr(hx, hy, hub + QH_MAXS + j * 64), 32);
+                noc_async_writes_flushed();
+                noc_semaphore_inc(done0, 1);
+                pd_store(base + QC_MPROG + 4, 3 | (groups << 8));  // the maxima sent and counted
+            }
+#endif
             for (uint32_t i = 0; i < 60; ++i) {
                 const uint32_t hd = i < 48 ? i / 8 : (i - 48) / 2;
                 const uint32_t at = i >= 48 ? 4096 + (16 + (i - 48)) * 128 : hd < 4 ? i * 128 : 4096 + (i - 32) * 128;
@@ -386,7 +479,7 @@ struct QsaStreamer {
             constexpr uint32_t K_CB = CT::k_cb, QI_CB = CT::qi_cb, OUT_CB = CT::out_cb, IN_CB = CT::in_cb, T_CB = CT::t_cb;
             constexpr uint32_t Q_CB = CT::q_cb, E_CB = CT::e_cb, ONES_CB = CT::ones_cb, MASK_CB = CT::mask_cb, F_CB = CT::f_cb;
             constexpr uint32_t ACT_CB = CT::act_cb;
-            const uint32_t rows = a[0], base = a[1];
+            const uint32_t rows_word = a[0], base = a[1];
             compute_kernel_hw_startup<SrcOrder::Reverse>(QI_CB, K_CB, OUT_CB);
             UNPACK((get_local_cb_interface(QI_CB).fifo_rd_ptr = (base + R_QI) >> 4));
             UNPACK((get_local_cb_interface(Q_CB).fifo_rd_ptr = (base + R_Q) >> 4));
@@ -407,7 +500,16 @@ struct QsaStreamer {
                     unit(word & 0xFFFF, word >> 16);
                 }
             }
+#ifdef PD_QSA_LOCAL_LIST
+            const bool local = wait_word(base + R_GO, GO_SCORE) >= GO_ATTN;
+#else
+            constexpr bool local = false;
             wait_word(base + R_GO, GO_SCORE);
+#endif
+            // the rows to score: the launch's count, or derived (the word's bits 8.. are this core's index) from the count of
+            // complete blocks the hub sent before GO_PROJ
+            asm volatile("fence");  // as wait_word: the word came over the NoC
+            const uint32_t rows = local ? 0 : rows_to_score(rows_word, *reinterpret_cast<volatile uint32_t*>(base + R_COMPLETE));
             reconfig_data_format(K_CB, QI_CB);
             // ---- the index scoring
             for (uint32_t r = 0; r < rows; ++r) {
@@ -448,6 +550,10 @@ struct QsaStreamer {
                 pack_to(E_CB);
 
                 reconfig_data_format(T_CB, Q_CB);
+#ifdef PD_QSA_MAXSUB
+                // the progress word (the pack thread writes it): 1 the attention entered, 2 the raw scores pushed, 3 the shift seen, 4 exp pushed, 5 the sums pushed
+                PACK((*reinterpret_cast<volatile uint32_t*>(base + R_MPROG) = 1));
+                // the first pass: the raw scores (the mask in) to the writer, which takes each head's maximum and reports it; the hub answers with -M
                 for (uint32_t g = 0; g < groups; ++g) {
                     matmul_block_init(Q_CB, T_CB, 1, 1, 1, 1);
                     tile_regs_acquire();
@@ -458,6 +564,34 @@ struct QsaStreamer {
                         if (partial && g + 1 == groups) {
                             matmul_block(Q_CB, MASK_CB, HEADS * KT, 0, h, 1, 1, 1, 1);
                         }
+                    }
+                    to_pack();
+                    cb_reserve_back(OUT_CB, HEADS);
+                    for (uint32_t h = 0; h < HEADS; ++h) {
+                        pack_tile(h, OUT_CB);
+                    }
+                    cb_push_back(OUT_CB, HEADS);
+                    tile_regs_release();
+                }
+                PACK((*reinterpret_cast<volatile uint32_t*>(base + R_MPROG) = 2));
+                // all three TRISC threads run this line: the word must stay set once the hub has written it (a thread that cleared it here left the
+                // other two spinning for good).  The reader clears it at the start of the next launch, as it does the attention flag.
+                wait_set(base + R_SHIFT_FLAG);
+                PACK((*reinterpret_cast<volatile uint32_t*>(base + R_MPROG) = 3));
+#endif
+                for (uint32_t g = 0; g < groups; ++g) {
+                    matmul_block_init(Q_CB, T_CB, 1, 1, 1, 1);
+                    tile_regs_acquire();
+                    for (uint32_t h = 0; h < HEADS; ++h) {
+                        for (uint32_t k = 0; k < KT; ++k) {
+                            matmul_block(Q_CB, T_CB, h * KT + k, g * GT + KT + k, h, 1, 1, 1, 1);
+                        }
+                        if (partial && g + 1 == groups) {
+                            matmul_block(Q_CB, MASK_CB, HEADS * KT, 0, h, 1, 1, 1, 1);
+                        }
+#ifdef PD_QSA_MAXSUB
+                        matmul_block(Q_CB, ONES_CB, R_SHIFT_TILE + h, 0, h, 1, 1, 1, 1);  // -M added to every score of the head
+#endif
                     }
                     exp_tile_init<false>();
                     for (uint32_t h = 0; h < HEADS; ++h) {
@@ -472,6 +606,9 @@ struct QsaStreamer {
                     tile_regs_release();
                 }
                 cb_wait_front(E_CB, HEADS * groups);
+#ifdef PD_QSA_MAXSUB
+                PACK((*reinterpret_cast<volatile uint32_t*>(base + R_MPROG) = 4));
+#endif
 
                 reconfig_data_format(T_CB, E_CB);
                 matmul_block_init(E_CB, T_CB, 0, 1, 1, 1);
@@ -507,6 +644,9 @@ struct QsaStreamer {
                     }
                 }
                 tile_regs_release();
+#ifdef PD_QSA_MAXSUB
+                PACK((*reinterpret_cast<volatile uint32_t*>(base + R_MPROG) = 5));
+#endif
                 cb_pop_front(E_CB, HEADS * groups);
                 cb_pop_front(T_CB, GT * groups);
             }

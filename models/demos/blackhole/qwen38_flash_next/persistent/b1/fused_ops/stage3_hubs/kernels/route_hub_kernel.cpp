@@ -6,7 +6,7 @@
 // rh_on which of them every step runs (so a one-variant build folds its tests away), and each step's flags pick among the rest.
 //
 // Named CT args: rh_has, rh_on (all RISCs); rh_go_stride, rh_done_sem0, rh_input_sem, rh_reads_sem, rh_prefetch_sem,
-// rh_proj_sem, rh_qsa_sem, rh_qsa_x, rh_qsa_y (NCRISC and BRISC).  Positional CT args (NCRISC and BRISC): the gamma tensor's
+// rh_proj_sem, rh_qsa_sem, rh_qsa_x, rh_qsa_y, rh_rows (NCRISC and BRISC).  Positional CT args (NCRISC and BRISC): the gamma tensor's
 // accessor args, then the gated tensor's (gamma's again when no step reads a gated tensor).  RT args: the block's (route_hub.hpp).
 #include "../../../unified_kernels/route_hub.hpp"
 
@@ -17,7 +17,7 @@ void kernel_main() {
 #if defined(COMPILE_FOR_NCRISC) || defined(COMPILE_FOR_BRISC)
     using CT = blk::RouteHub::DmCTArgs<CTA("rh_has"), CTA("rh_on"), CTA("rh_go_stride"), CTA("rh_done_sem0"), CTA("rh_input_sem"),
                                        CTA("rh_reads_sem"), CTA("rh_prefetch_sem"), CTA("rh_proj_sem"), CTA("rh_qsa_sem"), CTA("rh_qsa_x"),
-                                       CTA("rh_qsa_y")>;
+                                       CTA("rh_qsa_y"), CTA("rh_rows")>;
 #elif defined(COMPILE_FOR_TRISC)
     using CT = blk::RouteHub::ComputeCTArgs<CTA("rh_has"), CTA("rh_on")>;
 #endif

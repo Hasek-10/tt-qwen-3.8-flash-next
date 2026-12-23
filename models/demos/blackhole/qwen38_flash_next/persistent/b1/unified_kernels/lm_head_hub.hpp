@@ -6,7 +6,7 @@
 //
 // BRISC (NOC_1)
 //   1. feed: reads row 0 of the K_TILES pages of the gathered hidden state (a BF16 TILE [1, 1, 1, 32 K_TILES] tensor, DRAM or
-//      L1; two 64-byte grains a page, at offsets 0 and 512), compacts them into K_TILES 1x32 BF16 tiles (64 bytes each),
+//      L1). Read each face row directly into the image from L1, or compact two 64-byte grains per page from DRAM. Then
 //      multicasts the image to `act` on every core of the rectangles, then sets the GO word (act + go_off) to the go value
 //      (the same rectangles, the data first on the same virtual channel, as the route hub's mc and mc_go).
 //   2. waits for `streamers` counts on its program semaphore done_sem (one a streamer: its list and logits rows are written and
@@ -178,19 +178,31 @@ struct LmHeadHub {
             constexpr auto hid_args = TensorAccessorArgs<0>();
             const auto hidden = TensorAccessor(hid_args, a[3], 2048);
             const uint32_t hid = get_write_ptr(CT::hid_cb), img = get_write_ptr(CT::img_cb), stage = get_write_ptr(CT::stage_cb);
-            for (uint32_t p = 0; p < KT; ++p) {
-                noc_async_read(hidden.get_noc_addr(p, 0), hid + 128 * p, 64);
-                noc_async_read(hidden.get_noc_addr(p, 512), hid + 128 * p + 64, 64);
-            }
-            noc_async_read_barrier();
-            invalidate_l1_cache();
-            {
-                volatile tt_l1_ptr uint32_t* s = reinterpret_cast<volatile tt_l1_ptr uint32_t*>(hid);
-                volatile tt_l1_ptr uint32_t* d = reinterpret_cast<volatile tt_l1_ptr uint32_t*>(img);
+            if constexpr (!TensorAccessorArgs<0>::is_dram) {
+                // L1 permits 32-byte transfers to both halves of a 1x32 tile.
+                // Preserve face order without staging or a scalar repack.
+                static_assert(32 % NOC_L1_READ_ALIGNMENT_BYTES == 0);
                 for (uint32_t p = 0; p < KT; ++p) {
-                    for (uint32_t w = 0; w < 8; ++w) {
-                        d[16 * p + w] = s[32 * p + w];           // values 0..15 of the page's row 0 (face 0)
-                        d[16 * p + 8 + w] = s[32 * p + 16 + w];  // values 16..31 (face 1)
+                    const uint64_t src = hidden.get_noc_addr(p, 0);
+                    noc_async_read(src, img + 64 * p, 32);
+                    noc_async_read(src + 512, img + 64 * p + 32, 32);
+                }
+                noc_async_read_barrier();
+            } else {
+                for (uint32_t p = 0; p < KT; ++p) {
+                    noc_async_read(hidden.get_noc_addr(p, 0), hid + 128 * p, 64);
+                    noc_async_read(hidden.get_noc_addr(p, 512), hid + 128 * p + 64, 64);
+                }
+                noc_async_read_barrier();
+                invalidate_l1_cache();
+                {
+                    volatile tt_l1_ptr uint32_t* s = reinterpret_cast<volatile tt_l1_ptr uint32_t*>(hid);
+                    volatile tt_l1_ptr uint32_t* d = reinterpret_cast<volatile tt_l1_ptr uint32_t*>(img);
+                    for (uint32_t p = 0; p < KT; ++p) {
+                        for (uint32_t w = 0; w < 8; ++w) {
+                            d[16 * p + w] = s[32 * p + w];           // values 0..15 of the page's row 0 (face 0)
+                            d[16 * p + 8 + w] = s[32 * p + 16 + w];  // values 16..31 (face 1)
+                        }
                     }
                 }
             }

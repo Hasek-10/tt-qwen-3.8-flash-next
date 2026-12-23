@@ -62,6 +62,7 @@ def main(argv=None):
     ap.add_argument("--f-ring", type=int, default=op.F_RING, help="the ring's tiles (300: the route's bf8 ring, as a shared ring)")
     ap.add_argument("--lead", type=int, default=0, help="empty pages first (a shared ring left off a chunk boundary)")
     ap.add_argument("--block-w", type=int, default=0, help="today's K block (2 for the LM head): replay today's partials reload")
+    ap.add_argument("--l1-hidden", action="store_true", help="build the direct L1 face-row reader")
     args = ap.parse_args(argv)
     if not bench.MOCK:
         sys.exit("lm_build builds on the mock cluster only (TT_METAL_MOCK_CLUSTER_DESC_PATH)")
@@ -78,7 +79,8 @@ def main(argv=None):
                 return dm.dram_sharded_weight_memory_config(mesh, ref.HIDDEN, n)
 
         chunks = [fp.allocate([1, 1, ref.HIDDEN, n], ttnn.bfloat8_b, ttnn.TILE_LAYOUT, mesh, weight_config(n)) for n in ref.CHUNK_COLUMNS]
-        hidden = fp.allocate([1, 1, 1, ref.HIDDEN], ttnn.bfloat16, ttnn.TILE_LAYOUT, mesh)
+        hidden = fp.allocate([1, 1, 1, ref.HIDDEN], ttnn.bfloat16, ttnn.TILE_LAYOUT, mesh,
+                             ttnn.L1_MEMORY_CONFIG if args.l1_hidden else ttnn.DRAM_MEMORY_CONFIG)
         logits = fp.allocate([1, 1, 1, ref.LOCAL_VOCAB], ttnn.bfloat16, ttnn.TILE_LAYOUT, mesh)
         token = fp.allocate([1, 1, 1, ref.TILE], ttnn.float32, ttnn.TILE_LAYOUT, mesh)
         cand = fp.allocate([1, 1, 1, 2 * ref.RING * ref.TOPK], ttnn.float32, ttnn.ROW_MAJOR_LAYOUT, mesh)
