@@ -1,4 +1,6 @@
-# Serving the persistent decode: the test build of the chat server
+# Serving persistent decode
+
+For 256K text and image serving use the [December 25 launch settings and HTTP benchmarks](../docs/releases/2026-12-25-persistent-256k.md). The sections below describe the earlier test build.
 
 The [December 23 update](../docs/releases/2026-12-23-persistent-schedule.md) adds an opt-in
 `qb2-low-latency` server preset and experimental verification at 2, 3 and 5 rows.

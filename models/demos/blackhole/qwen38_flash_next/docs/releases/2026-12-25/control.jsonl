@@ -1,0 +1,16 @@
+{"agent": "A", "turn": 1, "paired": false, "first": 3.9359, "wall": 4.1109, "prompt": 11837, "out": 27, "cached": 0, "digest": "8ee85d69c2c2dc4d", "plan": null, "prefill": 3.9082, "ttft": 3.9146, "wait": 0.0}
+{"agent": "A", "turn": 2, "paired": false, "first": 0.2508, "wall": 0.4394, "prompt": 11911, "out": 27, "cached": 11864, "digest": "335061cf67811fc5", "plan": null, "prefill": 0.2226, "ttft": 0.2386, "wait": 0.0}
+{"agent": "B", "turn": 1, "paired": false, "first": 3.9505, "wall": 4.1283, "prompt": 11836, "out": 26, "cached": 0, "digest": "264165aa003acb58", "plan": null, "prefill": 3.9133, "ttft": 3.9384, "wait": 0.0}
+{"agent": "A", "turn": 3, "paired": false, "first": 4.1958, "wall": 4.3797, "prompt": 11985, "out": 27, "cached": 0, "digest": "ba47d2f85a34c168", "plan": null, "prefill": 4.1774, "ttft": 4.1838, "wait": 0.0}
+{"agent": "B", "turn": 2, "paired": false, "first": 4.0441, "wall": 4.211, "prompt": 11909, "out": 26, "cached": 0, "digest": "789ab1c76969c5d2", "plan": null, "prefill": 4.0255, "ttft": 4.032, "wait": 0.0}
+{"agent": "A", "turn": 4, "paired": false, "first": 4.2452, "wall": 4.4192, "prompt": 12059, "out": 27, "cached": 0, "digest": "288c1c6436915c0f", "plan": null, "prefill": 4.2146, "ttft": 4.2333, "wait": 0.0}
+{"agent": "B", "turn": 3, "paired": false, "first": 4.1832, "wall": 4.3502, "prompt": 11982, "out": 26, "cached": 0, "digest": "34da434240384e1b", "plan": null, "prefill": 4.1588, "ttft": 4.1713, "wait": 0.0}
+{"agent": "A", "turn": 5, "paired": false, "first": 4.4393, "wall": 4.6124, "prompt": 12133, "out": 27, "cached": 0, "digest": "37aff27792c890db", "plan": null, "prefill": 4.42, "ttft": 4.4264, "wait": 0.0}
+{"agent": "A", "turn": 6, "paired": true, "first": 8.9221, "wall": 9.0954, "prompt": 12207, "out": 27, "cached": 0, "digest": "66e3d47c92e5e4a1", "plan": null, "prefill": 4.4787, "ttft": 4.4975, "wait": 4.4117}
+{"agent": "B", "turn": 4, "paired": true, "first": 4.2466, "wall": 4.4268, "prompt": 12055, "out": 26, "cached": 0, "digest": "eb95b5a6303e0af4", "plan": null, "prefill": 4.2149, "ttft": 4.2336, "wait": 0.0}
+{"agent": "A", "turn": 7, "paired": true, "first": 4.6398, "wall": 4.8152, "prompt": 12281, "out": 27, "cached": 0, "digest": "fda6ea7fef76199d", "plan": null, "prefill": 4.6194, "ttft": 4.6258, "wait": 0.0}
+{"agent": "B", "turn": 5, "paired": true, "first": 9.1987, "wall": 9.3656, "prompt": 12128, "out": 26, "cached": 0, "digest": "b198035be593b11e", "plan": null, "prefill": 4.3601, "ttft": 4.3852, "wait": 4.7965}
+{"agent": "A", "turn": 8, "paired": true, "first": 8.3091, "wall": 8.4824, "prompt": 12355, "out": 27, "cached": 0, "digest": "937a867cef41fa0b", "plan": null, "prefill": 3.6389, "ttft": 3.6577, "wait": 4.6355}
+{"agent": "B", "turn": 6, "paired": true, "first": 4.4847, "wall": 4.6536, "prompt": 12201, "out": 26, "cached": 0, "digest": "0f6d86644c32f1c7", "plan": null, "prefill": 4.465, "ttft": 4.4714, "wait": 0.0}
+{"agent": "A", "turn": 9, "paired": true, "first": 3.7656, "wall": 3.9408, "prompt": 12429, "out": 27, "cached": 0, "digest": "c115c77123e37a5d", "plan": null, "prefill": 3.7455, "ttft": 3.752, "wait": 0.0}
+{"agent": "B", "turn": 7, "paired": true, "first": 8.5676, "wall": 8.7352, "prompt": 12274, "out": 26, "cached": 0, "digest": "1f5a5f1c2a7ceb55", "plan": null, "prefill": 4.616, "ttft": 4.6286, "wait": 3.9226}
